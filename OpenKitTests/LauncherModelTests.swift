@@ -29,6 +29,9 @@ struct LauncherModelTests {
     private func model(_ apps: [AppEntry]) -> LauncherModel {
         let model = LauncherModel()
         model.$appIndex.withLock { $0 = IdentifiedArray(uniqueElements: apps) }
+        model.$launchStats.withLock { $0 = [:] }
+        model.$appAliases.withLock { $0 = [:] }
+        model.$hiddenApps.withLock { $0 = [] }
         return model
     }
 
@@ -143,6 +146,50 @@ struct LauncherModelTests {
         #expect(model.aliases(for: safari).isEmpty)
         model.searchText = "browser"
         #expect(model.filteredApps.isEmpty)
+    }
+
+    @Test func matchedAliasIsOnlyShownWhenNameDoesNotMatch() {
+        let safari = app("Safari")
+        let model = model([safari])
+        model.addAlias("browser", to: safari)
+        #expect(model.matchedAlias(for: safari, query: "browser") == "browser")
+        #expect(model.matchedAlias(for: safari, query: "saf") == nil)
+    }
+
+    // MARK: Hidden apps
+
+    @Test func hiddenAppsAreExcludedFromResults() {
+        let safari = app("Safari")
+        let chrome = app("Chrome")
+        let model = model([safari, chrome])
+        model.hideFromSearch(safari)
+        expectNoDifference(model.filteredApps.map(\.name), ["Chrome"])
+    }
+
+    @Test func hidingSelectedAppMovesSelectionToNextVisibleResult() {
+        let safari = app("Safari")
+        let chrome = app("Chrome")
+        let model = model([safari, chrome])
+        model.selection = safari
+        model.hideFromSearch(safari)
+        #expect(model.selection?.name == "Chrome")
+    }
+
+    @Test func hiddenAppEntriesResolveAgainstIndexAndSortByName() {
+        let safari = app("Safari")
+        let chrome = app("Chrome")
+        let model = model([safari, chrome])
+        model.hideFromSearch(safari)
+        model.hideFromSearch(chrome)
+        expectNoDifference(model.hiddenAppEntries.map(\.name), ["Chrome", "Safari"])
+    }
+
+    @Test func unhideRestoresAppToResults() {
+        let safari = app("Safari")
+        let model = model([safari])
+        model.hideFromSearch(safari)
+        model.unhide("Safari")
+        expectNoDifference(model.filteredApps.map(\.name), ["Safari"])
     }
 
     // MARK: Selection & navigation

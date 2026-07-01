@@ -3,12 +3,6 @@ import OpenKit
 import SwiftUI
 
 public struct PanelContentView: View {
-    private enum ActionSurface {
-        case collapsed
-        case actions
-        case aliases
-    }
-
     @Bindable private var model: LauncherModel
     private let onOpenSettings: () -> Void
 
@@ -25,18 +19,37 @@ public struct PanelContentView: View {
     }
 
     public var body: some View {
+        let aliasMap = model.appAliases
+
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
-                searchHeader
+                SearchHeaderView(
+                    text: $model.searchText,
+                    isFocused: $searchFocused,
+                    onSubmit: { model.submitSelected() },
+                    onOpenSettings: onOpenSettings
+                )
                 Divider().opacity(0.5)
-                resultsList
+                ResultsListView(
+                    apps: model.filteredApps,
+                    query: model.searchText,
+                    selection: model.selection,
+                    aliasMap: aliasMap,
+                    matchedAlias: { model.matchedAlias(for: $0, query: model.searchText) },
+                    shortcutHint: { commandHeld ? digitHint(for: $0) : nil },
+                    onSelect: { model.selection = $0 },
+                    onOpen: { model.submit($0) }
+                )
             }
             actionBar
             hiddenShortcuts
         }
         .frame(width: 760, height: 480)
         .onAppear { searchFocused = true }
-        .onChange(of: model.searchText) { setSurface(.collapsed) }
+        .onChange(of: model.searchText) {
+            model.searchChanged()
+            setSurface(.collapsed)
+        }
         .onModifierKeysChanged(mask: .command) { _, new in
             commandHeld = new.contains(.command)
         }
@@ -95,69 +108,6 @@ public struct PanelContentView: View {
         }
     }
 
-    // MARK: Search header
-
-    private var searchHeader: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 20))
-                .foregroundStyle(.secondary)
-            TextField("Search apps", text: $model.searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 24, weight: .regular))
-                .focused($searchFocused)
-                .onSubmit { model.submitSelected() }
-                .onChange(of: model.searchText) { model.searchChanged() }
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape").font(.system(size: 16))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 18)
-    }
-
-    // MARK: Results list
-
-    private var resultsList: some View {
-        // Read the alias map in the tracked body: reads inside LazyVStack row closures are
-        // deferred, so they alone never register observation and rows would go stale.
-        let aliasMap = model.appAliases
-        return ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    Text("Results")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 6)
-                    ForEach(Array(model.filteredApps.enumerated()), id: \.element.id) { index, app in
-                        AppRowView(
-                            app: app,
-                            query: model.searchText,
-                            alias: model.matchedAlias(for: app, query: model.searchText),
-                            aliases: app.bundleID.flatMap { aliasMap[$0] } ?? [],
-                            shortcutHint: commandHeld ? digitHint(for: index) : nil,
-                            isSelected: app == model.selection
-                        )
-                        .id(app.id)
-                        .onTapGesture { model.selection = app }
-                        .simultaneousGesture(TapGesture(count: 2).onEnded { model.submit(app) })
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 84)
-            }
-            .onChange(of: model.selection) { _, value in
-                guard let value else { return }
-                withAnimation(.easeOut(duration: 0.1)) {
-                    proxy.scrollTo(value.id, anchor: .center)
-                }
-            }
-        }
-    }
-
     // MARK: Bottom glass action bar
 
     private var actionBar: some View {
@@ -188,8 +138,7 @@ public struct PanelContentView: View {
                 Button { setSurface(.actions) } label: {
                     HStack(spacing: 6) {
                         Text("Actions")
-                        KeyCap(text: "⌘")
-                        KeyCap(text: "K")
+                        KeyChord("⌘", "K")
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -218,46 +167,40 @@ public struct PanelContentView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 4)
 
-                actionRow("Open Application", systemImage: "arrow.up.forward.app") {
-                    KeyCap(symbol: "return")
-                } action: {
+                ActionRow("Open Application", systemImage: "arrow.up.forward.app", action: {
                     setSurface(.collapsed)
                     model.submit(app)
+                }) {
+                    KeyCap(symbol: "return")
                 }
-                actionRow("Reveal in Finder", systemImage: "folder") {
-                    HStack(spacing: 3) {
-                        KeyCap(text: "⌘")
-                        KeyCap(text: "R")
-                    }
-                } action: {
+                ActionRow("Reveal in Finder", systemImage: "folder", action: {
                     setSurface(.collapsed)
                     model.revealInFinder(app)
+                }) {
+                    KeyChord("⌘", "R")
                 }
-                actionRow("Aliases", systemImage: "character.cursor.ibeam") {
+                ActionRow("Aliases", systemImage: "character.cursor.ibeam", action: {
+                    setSurface(.aliases)
+                }) {
                     HStack(spacing: 6) {
                         let count = model.aliases(for: app).count
                         if count > 0 {
                             Text("\(count)")
                                 .foregroundStyle(.secondary)
                         }
-                        HStack(spacing: 3) {
-                            KeyCap(text: "⌘")
-                            KeyCap(text: "A")
-                        }
+                        KeyChord("⌘", "A")
                     }
-                } action: {
-                    setSurface(.aliases)
                 }
 
                 Divider()
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
 
-                actionRow("Hide from Search", systemImage: "eye.slash", tint: .orange) {
-                    EmptyView()
-                } action: {
+                ActionRow("Hide from Search", systemImage: "eye.slash", tint: .orange, action: {
                     setSurface(.collapsed)
                     model.hideFromSearch(app)
+                }) {
+                    EmptyView()
                 }
                 .padding(.bottom, 10)
             } else {
@@ -358,32 +301,6 @@ public struct PanelContentView: View {
             }
         }
         .frame(width: 300, alignment: .leading)
-    }
-
-    private func actionRow(
-        _ title: String,
-        systemImage: String,
-        tint: Color? = nil,
-        @ViewBuilder trailing: () -> some View,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .frame(width: 18)
-                    .foregroundStyle(tint ?? .secondary)
-                Text(title)
-                    .foregroundStyle(tint ?? .primary)
-                Spacer()
-                trailing()
-            }
-            .font(.callout)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .contentShape(.rect(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 6)
     }
 
     private func setSurface(_ new: ActionSurface) {

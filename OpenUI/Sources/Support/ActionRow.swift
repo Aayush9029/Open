@@ -4,17 +4,20 @@ import SwiftUI
 struct ActionRow<Trailing: View>: View {
     private let title: LocalizedStringKey
     private let systemImage: String
+    private let tint: Color?
     private let action: () -> Void
     private let trailing: Trailing
 
     init(
         _ title: LocalizedStringKey,
         systemImage: String,
+        tint: Color? = nil,
         action: @escaping () -> Void,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.title = title
         self.systemImage = systemImage
+        self.tint = tint
         self.action = action
         self.trailing = trailing()
     }
@@ -24,8 +27,9 @@ struct ActionRow<Trailing: View>: View {
             HStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .frame(width: 18)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tint ?? .secondary)
                 Text(title)
+                    .foregroundStyle(tint ?? .primary)
                 Spacer()
                 trailing
             }

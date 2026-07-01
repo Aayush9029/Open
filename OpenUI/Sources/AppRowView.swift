@@ -24,12 +24,7 @@ struct AppRowView: View {
             Spacer(minLength: 12)
             HStack(spacing: 4) {
                 ForEach(chipAliases, id: \.self) { chip in
-                    Text(chip)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.white.opacity(0.1), in: .capsule)
+                    AliasChip(text: chip)
                 }
             }
         }

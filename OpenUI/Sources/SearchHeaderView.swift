@@ -9,17 +9,16 @@ struct SearchHeaderView: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "magnifyingglass")
-                .font(.title2)
+                .font(.system(size: 20))
                 .foregroundStyle(.secondary)
             TextField("Search apps", text: $text)
                 .textFieldStyle(.plain)
-                .font(.title)
+                .font(.system(size: 24, weight: .regular))
                 .focused(isFocused)
                 .onSubmit(onSubmit)
             Button(action: onOpenSettings) {
-                Label("Settings", systemImage: "gearshape")
-                    .labelStyle(.iconOnly)
-                    .font(.title3)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 16))
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)

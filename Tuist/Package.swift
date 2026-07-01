@@ -26,7 +26,7 @@ let package = Package(
     name: "OpenDeps",
     dependencies: [
         .package(url: "https://github.com/pointfreeco/swift-dependencies", from: "1.14.1"),
-        .package(url: "https://github.com/pointfreeco/swift-sharing", from: "2.9.0"),
+        .package(url: "https://github.com/pointfreeco/swift-sharing", from: "2.9.1"),
         .package(url: "https://github.com/pointfreeco/swift-identified-collections", from: "1.1.1"),
         .package(url: "https://github.com/pointfreeco/swift-case-paths", from: "1.8.0"),
         .package(url: "https://github.com/pointfreeco/swift-navigation", from: "2.10.2"),

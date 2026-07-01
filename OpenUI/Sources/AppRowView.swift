@@ -4,23 +4,43 @@ import SwiftUI
 struct AppRowView: View {
     let app: AppEntry
     let query: String
+    let alias: String?
     let isSelected: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             AppIconView(url: app.url)
-                .frame(width: 26, height: 26)
-            SearchHighlightText(text: app.name, query: query)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer(minLength: 0)
+                .frame(width: 22, height: 22)
+            HStack(spacing: 6) {
+                SearchHighlightText(text: app.name, query: query)
+                    .lineLimit(1)
+                if let alias {
+                    Text("(\(alias))")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 12)
+            Text("Application")
+                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .font(.system(size: 15))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? Color.accentColor : Color.clear)
-        .foregroundStyle(isSelected ? Color.white : Color.primary)
-        .clipShape(.rect(cornerRadius: 8))
+        .background(isSelected ? Color.white.opacity(0.14) : Color.clear, in: .rect(cornerRadius: 10))
         .contentShape(.rect)
     }
 }
+
+#if DEBUG
+#Preview("Rows") {
+    VStack(spacing: 2) {
+        AppRowView(app: .previewSamples[0], query: "saf", alias: nil, isSelected: true)
+        AppRowView(app: .previewSamples[1], query: "saf", alias: nil, isSelected: false)
+        AppRowView(app: .previewSamples[2], query: "", alias: "music", isSelected: false)
+    }
+    .padding(8)
+    .frame(width: 520)
+    .background(.black)
+}
+#endif

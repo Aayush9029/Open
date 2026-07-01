@@ -23,3 +23,11 @@ struct AppIconView: View {
             .aspectRatio(contentMode: .fit)
     }
 }
+
+#if DEBUG
+#Preview("Icon") {
+    AppIconView(url: URL(filePath: "/System/Applications/Music.app"))
+        .frame(width: 96, height: 96)
+        .padding()
+}
+#endif

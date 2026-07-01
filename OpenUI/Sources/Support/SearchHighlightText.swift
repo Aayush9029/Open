@@ -25,3 +25,15 @@ struct SearchHighlightText: View {
         return result
     }
 }
+
+#if DEBUG
+#Preview("Highlight") {
+    VStack(alignment: .leading, spacing: 8) {
+        SearchHighlightText(text: "Google Chrome", query: "gc")
+        SearchHighlightText(text: "Visual Studio Code", query: "vsc")
+        SearchHighlightText(text: "Safari", query: "")
+    }
+    .font(.title3)
+    .padding()
+}
+#endif

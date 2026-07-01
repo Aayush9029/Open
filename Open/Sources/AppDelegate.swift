@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let content = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: { [weak self] in
             self?.showSettings(model: model)
         }))
-        content.setFrameSize(NSSize(width: 720, height: 460))
+        content.setFrameSize(NSSize(width: 760, height: 480))
 
         windowClient.createPanel(content)
         windowClient.setResignHandler { [weak model] in

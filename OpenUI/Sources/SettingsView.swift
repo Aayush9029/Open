@@ -35,3 +35,9 @@ public struct SettingsView: View {
         .onAppear { model.refreshLoginState() }
     }
 }
+
+#if DEBUG
+#Preview("Settings") {
+    SettingsView(model: .preview())
+}
+#endif

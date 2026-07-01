@@ -35,3 +35,13 @@ public struct VisualEffectView: NSViewRepresentable {
         view.isEmphasized = emphasized
     }
 }
+
+#if DEBUG
+#Preview("Material") {
+    ZStack {
+        VisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active, emphasized: true)
+        Text("Liquid frosted background").font(.title2)
+    }
+    .frame(width: 320, height: 160)
+}
+#endif

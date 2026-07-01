@@ -52,7 +52,7 @@ private final class PanelHost: NSObject, NSWindowDelegate {
     var settingsWindow: NSWindow?
     var onResign: (@MainActor @Sendable () -> Void)?
 
-    private let panelSize = NSSize(width: 720, height: 460)
+    private let panelSize = NSSize(width: 760, height: 480)
 
     func createPanel(_ content: NSView) {
         let panel = NSPanel(
@@ -75,7 +75,7 @@ private final class PanelHost: NSObject, NSWindowDelegate {
         panel.standardWindowButton(.zoomButton)?.isHidden = true
 
         content.wantsLayer = true
-        content.layer?.cornerRadius = 16
+        content.layer?.cornerRadius = 20
         content.layer?.masksToBounds = true
         panel.contentView = content
         panel.delegate = self

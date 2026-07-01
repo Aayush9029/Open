@@ -22,15 +22,12 @@ public struct PanelContentView: View {
                 Divider().opacity(0.5)
                 resultsList
             }
-            actionCapsule
+            actionBar
             hiddenShortcuts
         }
         .frame(width: 760, height: 480)
-        .background(
-            VisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active, emphasized: true)
-                .ignoresSafeArea()
-        )
         .onAppear { searchFocused = true }
+        .onChange(of: model.searchText) { dismissActions() }
         .onKeyPress(.upArrow) { model.moveSelection(by: -1); return .handled }
         .onKeyPress(.downArrow) { model.moveSelection(by: 1); return .handled }
     }
@@ -82,7 +79,7 @@ public struct PanelContentView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.bottom, 68)
+                .padding(.bottom, 84)
             }
             .onChange(of: model.selection) { _, value in
                 guard let value else { return }
@@ -93,55 +90,81 @@ public struct PanelContentView: View {
         }
     }
 
-    // MARK: Floating glass action capsule
+    // MARK: Bottom glass action bar
 
-    private var actionCapsule: some View {
-        GlassEffectContainer(spacing: 6) {
-            HStack(spacing: 6) {
-                Button { model.submitSelected() } label: {
-                    HStack(spacing: 6) {
-                        Text("Open Application")
-                        KeyCap(symbol: "return")
-                    }
-                    .padding(.horizontal, 4)
+    private var actionBar: some View {
+        GlassEffectContainer(spacing: 12) {
+            VStack(alignment: .trailing, spacing: 12) {
+                if showingActions {
+                    actionsPanel
                 }
-                .buttonStyle(.glass)
-                .disabled(model.selection == nil)
+                HStack(spacing: 8) {
+                    Button { model.submitSelected() } label: {
+                        HStack(spacing: 6) {
+                            Text("Open Application")
+                            KeyCap(symbol: "return")
+                        }
+                    }
+                    .buttonStyle(.actionBar)
+                    .disabled(model.selection == nil)
 
-                Button { showingActions.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Text("Actions")
-                        KeyCap(text: "⌘")
-                        KeyCap(text: "K")
+                    Button { toggleActions() } label: {
+                        HStack(spacing: 6) {
+                            Text("Actions")
+                            KeyCap(text: "⌘")
+                            KeyCap(text: "K")
+                        }
                     }
-                    .padding(.horizontal, 4)
+                    .buttonStyle(.actionBar)
                 }
-                .buttonStyle(.glass)
-                .popover(isPresented: $showingActions, arrowEdge: .bottom) { actionsPopover }
+                .font(.callout)
             }
-            .font(.callout)
-            .padding(6)
         }
         .padding(16)
     }
 
-    private var actionsPopover: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    private var actionsPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if let app = model.selection {
-                Text(app.name).font(.headline)
-                Button { model.revealInFinder(app); showingActions = false } label: {
-                    Label("Reveal in Finder", systemImage: "folder")
+                Text(app.name)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 14)
+                    .padding(.bottom, 4)
+
+                actionRow("Open Application", systemImage: "arrow.up.forward.app") {
+                    KeyCap(symbol: "return")
+                } action: {
+                    dismissActions()
+                    model.submit(app)
                 }
-                .buttonStyle(.plain)
+                actionRow("Reveal in Finder", systemImage: "folder") {
+                    HStack(spacing: 3) {
+                        KeyCap(text: "⌘")
+                        KeyCap(text: "R")
+                    }
+                } action: {
+                    dismissActions()
+                    model.revealInFinder(app)
+                }
 
                 Divider()
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
 
-                Text("ALIASES").font(.caption2).foregroundStyle(.secondary)
+                Text("Aliases")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 4)
+
                 let aliases = model.aliases(for: app)
                 if aliases.isEmpty {
-                    Text("No aliases yet — type one below to make this app easy to find.")
+                    Text("Type an alias below to make this app easier to find.")
                         .font(.callout)
                         .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 18)
                 } else {
                     ForEach(aliases, id: \.self) { alias in
                         HStack {
@@ -154,26 +177,64 @@ public struct PanelContentView: View {
                             .foregroundStyle(.secondary)
                         }
                         .font(.callout)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 3)
                     }
                 }
-                HStack {
+                HStack(spacing: 8) {
                     TextField("Add alias…", text: $newAlias)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
                         .onSubmit { addAlias(to: app) }
                     Button("Add") { addAlias(to: app) }
+                        .buttonStyle(.plain)
                         .disabled(newAlias.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+                .font(.callout)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 14)
             } else {
-                Text("No app selected").foregroundStyle(.secondary)
+                Text("No app selected")
+                    .foregroundStyle(.secondary)
+                    .padding(18)
             }
-            Divider()
-            Button(role: .destructive) { NSApp.terminate(nil) } label: {
-                Label("Quit Open", systemImage: "power")
-            }
-            .buttonStyle(.plain)
         }
-        .padding(16)
-        .frame(width: 300)
+        .frame(width: 320, alignment: .leading)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .glassEffectTransition(.materialize)
+    }
+
+    private func actionRow(
+        _ title: String,
+        systemImage: String,
+        @ViewBuilder trailing: () -> some View,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .frame(width: 18)
+                    .foregroundStyle(.secondary)
+                Text(title)
+                Spacer()
+                trailing()
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .contentShape(.rect(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+    }
+
+    private func toggleActions() {
+        withAnimation(.bouncy(duration: 0.35)) { showingActions.toggle() }
+    }
+
+    private func dismissActions() {
+        guard showingActions else { return }
+        withAnimation(.bouncy(duration: 0.35)) { showingActions = false }
     }
 
     private func addAlias(to app: AppEntry) {
@@ -185,11 +246,17 @@ public struct PanelContentView: View {
 
     private var hiddenShortcuts: some View {
         Group {
-            Button("Hide") { model.hide() }
-                .keyboardShortcut(.escape, modifiers: [])
+            Button("Hide") {
+                if showingActions {
+                    dismissActions()
+                } else {
+                    model.hide()
+                }
+            }
+            .keyboardShortcut(.escape, modifiers: [])
             Button("Settings") { onOpenSettings() }
                 .keyboardShortcut(",", modifiers: .command)
-            Button("Actions") { showingActions.toggle() }
+            Button("Actions") { toggleActions() }
                 .keyboardShortcut("k", modifiers: .command)
             Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }
                 .keyboardShortcut("r", modifiers: .command)

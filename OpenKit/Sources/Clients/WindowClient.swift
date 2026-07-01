@@ -44,6 +44,10 @@ public extension DependencyValues {
     }
 }
 
+private final class LauncherPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 @MainActor
 private final class PanelHost: NSObject, NSWindowDelegate {
     static let shared = PanelHost()
@@ -55,9 +59,9 @@ private final class PanelHost: NSObject, NSWindowDelegate {
     private let panelSize = NSSize(width: 760, height: 480)
 
     func createPanel(_ content: NSView) {
-        let panel = NSPanel(
+        let panel = LauncherPanel(
             contentRect: NSRect(origin: .zero, size: panelSize),
-            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -67,17 +71,17 @@ private final class PanelHost: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.backgroundColor = .clear
+        panel.isOpaque = false
         panel.isMovableByWindowBackground = true
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
 
         content.wantsLayer = true
         content.layer?.cornerRadius = 20
         content.layer?.masksToBounds = true
-        panel.contentView = content
+
+        let glass = NSGlassEffectView()
+        glass.contentView = content
+        glass.cornerRadius = 20
+        panel.contentView = glass
         panel.delegate = self
         self.panel = panel
     }

@@ -5,23 +5,27 @@ struct AppRowView: View {
     let app: AppEntry
     let query: String
     let alias: String?
+    let aliases: [String]
     let isSelected: Bool
+
+    /// The matched alias wins so results never look arbitrary; otherwise the first saved alias.
+    private var chipAlias: String? { alias ?? aliases.first }
 
     var body: some View {
         HStack(spacing: 12) {
             AppIconView(url: app.url)
                 .frame(width: 22, height: 22)
-            HStack(spacing: 6) {
-                SearchHighlightText(text: app.name, query: query)
-                    .lineLimit(1)
-                if let alias {
-                    Text("(\(alias))")
-                        .foregroundStyle(.secondary)
-                }
-            }
+            SearchHighlightText(text: app.name, query: query)
+                .lineLimit(1)
             Spacer(minLength: 12)
-            Text("Application")
-                .foregroundStyle(.secondary)
+            if let chipAlias {
+                Text(chipAlias)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(.white.opacity(0.1), in: .capsule)
+            }
         }
         .font(.system(size: 15))
         .padding(.horizontal, 12)
@@ -35,9 +39,9 @@ struct AppRowView: View {
 #if DEBUG
 #Preview("Rows") {
     VStack(spacing: 2) {
-        AppRowView(app: .previewSamples[0], query: "saf", alias: nil, isSelected: true)
-        AppRowView(app: .previewSamples[1], query: "saf", alias: nil, isSelected: false)
-        AppRowView(app: .previewSamples[2], query: "", alias: "music", isSelected: false)
+        AppRowView(app: .previewSamples[0], query: "saf", alias: nil, aliases: [], isSelected: true)
+        AppRowView(app: .previewSamples[1], query: "saf", alias: nil, aliases: [], isSelected: false)
+        AppRowView(app: .previewSamples[2], query: "", alias: nil, aliases: ["music"], isSelected: false)
     }
     .padding(8)
     .frame(width: 520)

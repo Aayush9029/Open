@@ -1,0 +1,45 @@
+import Foundation
+import IdentifiedCollections
+import Sharing
+
+public extension URL {
+    static let openSupportDirectory = URL.applicationSupportDirectory.appending(component: "Open")
+}
+
+public extension SharedKey where Self == FileStorageKey<IdentifiedArrayOf<AppEntry>>.Default {
+    static var appIndex: Self {
+        Self[
+            .fileStorage(.openSupportDirectory.appending(component: "index.json")),
+            default: []
+        ]
+    }
+}
+
+public extension SharedKey where Self == FileStorageKey<[String: LaunchStat]>.Default {
+    static var launchStats: Self {
+        Self[
+            .fileStorage(.openSupportDirectory.appending(component: "stats.json")),
+            default: [:]
+        ]
+    }
+}
+
+/// User-defined aliases keyed by bundle identifier, e.g. `["com.google.Chrome": ["browser", "gc"]]`.
+public extension SharedKey where Self == FileStorageKey<[String: [String]]>.Default {
+    static var appAliases: Self {
+        Self[
+            .fileStorage(.openSupportDirectory.appending(component: "aliases.json")),
+            default: [:]
+        ]
+    }
+}
+
+public extension SharedKey where Self == AppStorageKey<Bool>.Default {
+    static var hasLaunchedBefore: Self {
+        Self[.appStorage("has_launched_before"), default: false]
+    }
+
+    static var includeSystemApps: Self {
+        Self[.appStorage("include_system_apps"), default: true]
+    }
+}

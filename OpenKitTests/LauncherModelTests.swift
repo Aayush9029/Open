@@ -1,0 +1,225 @@
+import CustomDump
+import Dependencies
+import DependenciesTestSupport
+import Foundation
+import IdentifiedCollections
+import Testing
+@testable import OpenKit
+
+@MainActor
+@Suite(.dependencies {
+    $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
+    $0.windowClient = .testValue
+    $0.appLauncherClient = AppLauncherClient(launch: { _ in }, revealInFinder: { _ in }, isRunning: { _ in false })
+})
+struct LauncherModelTests {
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+
+    private func app(_ name: String, id: String? = nil) -> AppEntry {
+        let identifier = id ?? name
+        return AppEntry(
+            id: .init(rawValue: identifier),
+            name: name,
+            bundleID: identifier,
+            url: URL(filePath: "/Applications/\(name).app"),
+            version: "1.0"
+        )
+    }
+
+    private func model(_ apps: [AppEntry]) -> LauncherModel {
+        let model = LauncherModel()
+        model.$appIndex.withLock { $0 = IdentifiedArray(uniqueElements: apps) }
+        return model
+    }
+
+    private func setLaunches(_ model: LauncherModel, _ counts: [String: Int]) {
+        model.$launchStats.withLock { stats in
+            for (id, count) in counts {
+                stats[id] = LaunchStat(launchCount: count, lastLaunchedAt: now)
+            }
+        }
+    }
+
+    // MARK: Empty query
+
+    @Test func emptyQueryReturnsEveryApp() {
+        let model = model([app("Safari"), app("Chrome"), app("Xcode")])
+        #expect(model.filteredApps.count == 3)
+    }
+
+    @Test func emptyQuerySortsByFrecencyThenName() {
+        let model = model([app("Safari"), app("Chrome"), app("Xcode")])
+        setLaunches(model, ["Chrome": 5, "Safari": 2])
+        expectNoDifference(model.filteredApps.map(\.name), ["Chrome", "Safari", "Xcode"])
+    }
+
+    @Test func emptyQueryWithoutStatsSortsAlphabetically() {
+        let model = model([app("Xcode"), app("Safari"), app("Chrome")])
+        expectNoDifference(model.filteredApps.map(\.name), ["Chrome", "Safari", "Xcode"])
+    }
+
+    // MARK: Fuzzy query
+
+    @Test func queryFiltersToFuzzyMatchesOnly() {
+        let model = model([app("Safari"), app("Google Chrome"), app("Discord")])
+        model.searchText = "gc"
+        expectNoDifference(model.filteredApps.map(\.name), ["Google Chrome"])
+    }
+
+    @Test func queryRanksStrongerTextMatchFirst() {
+        let model = model([app("iTerm"), app("Terminal")])
+        model.searchText = "term"
+        expectNoDifference(model.filteredApps.map(\.name), ["Terminal", "iTerm"])
+    }
+
+    @Test func equalTextMatchIsBrokenByFrecency() {
+        let model = model([app("Code"), app("Cola")])
+        setLaunches(model, ["Cola": 10])
+        model.searchText = "co"
+        expectNoDifference(model.filteredApps.map(\.name), ["Cola", "Code"])
+    }
+
+    @Test func strongMatchBeatsFrequentWeakMatch() {
+        // "Code" is a prefix match; "Discord" is a scattered match launched far more often.
+        let model = model([app("Code"), app("Discord")])
+        setLaunches(model, ["Discord": 50])
+        model.searchText = "co"
+        #expect(model.filteredApps.first?.name == "Code")
+    }
+
+    @Test func equalScoresBreakTiesByName() {
+        let model = model([app("Cola"), app("Code")])
+        model.searchText = "co"
+        expectNoDifference(model.filteredApps.map(\.name), ["Code", "Cola"])
+    }
+
+    @Test func exactNameBeatsAppThatMerelyContainsTheQuery() {
+        // Searching "safari" must surface Safari, not "Dark Reader for Safari".
+        let model = model([app("Dark Reader for Safari", id: "com.dr"), app("Safari", id: "com.apple.Safari")])
+        model.searchText = "safari"
+        #expect(model.filteredApps.first?.name == "Safari")
+    }
+
+    @Test func exactNameBeatsFrequentlyLaunchedPartialMatch() {
+        // Even if the containing app is launched constantly, the exact name still wins
+        // thanks to the bounded frecency boost.
+        let model = model([app("Dark Reader for Safari", id: "com.dr"), app("Safari", id: "com.apple.Safari")])
+        setLaunches(model, ["com.dr": 50])
+        model.searchText = "safari"
+        #expect(model.filteredApps.first?.name == "Safari")
+    }
+
+    // MARK: Aliases
+
+    @Test func aliasSurfacesAppWhoseNameDoesNotMatch() {
+        let model = model([app("Safari", id: "com.apple.Safari")])
+        model.addAlias("browser", to: app("Safari", id: "com.apple.Safari"))
+        model.searchText = "browser"
+        expectNoDifference(model.filteredApps.map(\.name), ["Safari"])
+    }
+
+    @Test func aliasBoostsRankingAboveIncidentalNameMatch() {
+        let terminal = app("Terminal")
+        let warp = app("Warp")
+        let model = model([terminal, warp])
+        model.addAlias("terminal", to: warp)
+        model.searchText = "term"
+        #expect(model.filteredApps.first?.name == "Warp")
+    }
+
+    @Test func addingAliasIsDedupedAndLowercased() {
+        let safari = app("Safari")
+        let model = model([safari])
+        model.addAlias("Browser", to: safari)
+        model.addAlias("browser", to: safari)
+        expectNoDifference(model.aliases(for: safari), ["browser"])
+    }
+
+    @Test func removingAliasDropsItFromMatching() {
+        let safari = app("Safari")
+        let model = model([safari])
+        model.addAlias("browser", to: safari)
+        model.removeAlias("browser", from: safari)
+        #expect(model.aliases(for: safari).isEmpty)
+        model.searchText = "browser"
+        #expect(model.filteredApps.isEmpty)
+    }
+
+    // MARK: Selection & navigation
+
+    @Test func moveSelectionWrapsAround() {
+        let model = model([app("Alpha"), app("Bravo"), app("Charlie")])
+        model.selection = model.filteredApps.first
+        model.moveSelection(by: 1)
+        #expect(model.selection?.name == "Bravo")
+        model.moveSelection(by: 1)
+        #expect(model.selection?.name == "Charlie")
+        model.moveSelection(by: 1)
+        #expect(model.selection?.name == "Alpha")
+        model.moveSelection(by: -1)
+        #expect(model.selection?.name == "Charlie")
+    }
+
+    @Test func moveSelectionOnEmptyListClearsSelection() {
+        let model = model([])
+        model.moveSelection(by: 1)
+        #expect(model.selection == nil)
+    }
+
+    @Test func searchChangedResetsSelectionToFirstMatch() {
+        let model = model([app("Safari"), app("Google Chrome")])
+        model.searchText = "gc"
+        model.searchChanged()
+        #expect(model.selection?.name == "Google Chrome")
+    }
+
+    // MARK: Launching
+
+    @Test func launchRecordsFrecency() {
+        let safari = app("Safari", id: "com.apple.Safari")
+        let model = model([safari])
+        model.launch(safari)
+        #expect(model.launchStats["com.apple.Safari"]?.launchCount == 1)
+        #expect(model.launchStats["com.apple.Safari"]?.lastLaunchedAt == now)
+    }
+
+    @Test func repeatedLaunchesAccumulate() {
+        let safari = app("Safari", id: "com.apple.Safari")
+        let model = model([safari])
+        model.launch(safari)
+        model.launch(safari)
+        model.launch(safari)
+        #expect(model.launchStats["com.apple.Safari"]?.launchCount == 3)
+    }
+
+    // MARK: Reindexing
+
+    @Test(.dependencies {
+        $0.appIndexClient = AppIndexClient(scan: { _ in [AppEntry(id: .init(rawValue: "a"), name: "A", bundleID: "a", url: URL(filePath: "/Applications/A.app"), version: nil), AppEntry(id: .init(rawValue: "b"), name: "B", bundleID: "b", url: URL(filePath: "/Applications/B.app"), version: nil)] })
+    })
+    func reindexReplacesTheCache() async {
+        let model = LauncherModel()
+        #expect(model.appIndex.isEmpty)
+        await model.reindex()
+        expectNoDifference(model.appIndex.map(\.name), ["A", "B"])
+    }
+
+    @Test(.dependencies {
+        $0.appIndexClient = AppIndexClient(scan: { includeSystem in
+            includeSystem
+                ? [AppEntry(id: .init(rawValue: "s"), name: "SystemApp", bundleID: "s", url: URL(filePath: "/System/Applications/SystemApp.app"), version: nil)]
+                : []
+        })
+    })
+    func reindexHonorsIncludeSystemAppsFlag() async {
+        let model = LauncherModel()
+
+        model.$includeSystemApps.withLock { $0 = false }
+        await model.reindex()
+        #expect(model.appIndex.isEmpty)
+
+        model.$includeSystemApps.withLock { $0 = true }
+        await model.reindex()
+        expectNoDifference(model.appIndex.map(\.name), ["SystemApp"])
+    }
+}

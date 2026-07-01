@@ -1,0 +1,16 @@
+# Xcode
+Derived/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Tuist-generated project files (run `tuist generate` to recreate)
+*.xcodeproj/
+*.xcworkspace/
+
+# Swift Package Manager / Tuist build artifacts
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store

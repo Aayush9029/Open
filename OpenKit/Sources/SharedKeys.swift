@@ -34,6 +34,16 @@ public extension SharedKey where Self == FileStorageKey<[String: [String]]>.Defa
     }
 }
 
+/// Bundle identifiers the user hid from search results.
+public extension SharedKey where Self == FileStorageKey<Set<String>>.Default {
+    static var hiddenApps: Self {
+        Self[
+            .fileStorage(.openSupportDirectory.appending(component: "hidden.json")),
+            default: []
+        ]
+    }
+}
+
 public extension SharedKey where Self == AppStorageKey<Bool>.Default {
     static var hasLaunchedBefore: Self {
         Self[.appStorage("has_launched_before"), default: false]

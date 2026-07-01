@@ -6,21 +6,20 @@ struct SearchHighlightText: View {
     let query: String
 
     var body: some View {
-        Text(attributed)
+        Text(highlighted)
     }
 
-    private var attributed: AttributedString {
+    /// Bolds matched characters via presentation intent so they inherit the caller's font
+    /// instead of pinning a hardcoded one.
+    private var highlighted: AttributedString {
+        var result = AttributedString(text)
         guard !query.isEmpty, let match = FuzzyMatcher.match(query: query, in: text) else {
-            return AttributedString(text)
+            return result
         }
-        let matched = Set(match.matchedIndices)
-        var result = AttributedString()
-        for (index, character) in text.enumerated() {
-            var piece = AttributedString(String(character))
-            if matched.contains(index) {
-                piece.font = .body.weight(.bold)
-            }
-            result += piece
+        for index in match.matchedIndices {
+            let start = result.index(result.startIndex, offsetByCharacters: index)
+            let end = result.index(start, offsetByCharacters: 1)
+            result[start..<end].inlinePresentationIntent = .stronglyEmphasized
         }
         return result
     }

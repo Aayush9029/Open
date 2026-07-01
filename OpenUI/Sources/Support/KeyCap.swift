@@ -2,30 +2,35 @@ import SwiftUI
 
 /// A small keyboard-key chip, e.g. `⌘` or the return glyph, used in the action capsule.
 struct KeyCap: View {
-    var text: String?
-    var symbol: String?
+    private enum Glyph {
+        case text(String)
+        case symbol(String)
+    }
+
+    private let glyph: Glyph
 
     init(text: String) {
-        self.text = text
+        glyph = .text(text)
     }
 
     init(symbol: String) {
-        self.symbol = symbol
+        glyph = .symbol(symbol)
     }
 
     var body: some View {
-        content
-            .font(.system(size: 11, weight: .medium))
+        glyphView
+            .font(.subheadline.weight(.medium))
             .frame(minWidth: 16, minHeight: 16)
             .padding(.horizontal, 3)
-            .background(.white.opacity(0.16), in: .rect(cornerRadius: 4))
+            .background(.quaternary, in: .rect(cornerRadius: 4))
     }
 
-    @ViewBuilder private var content: some View {
-        if let symbol {
-            Image(systemName: symbol)
-        } else if let text {
+    @ViewBuilder private var glyphView: some View {
+        switch glyph {
+        case let .text(text):
             Text(text)
+        case let .symbol(name):
+            Image(systemName: name)
         }
     }
 }

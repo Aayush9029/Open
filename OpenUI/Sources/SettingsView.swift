@@ -4,18 +4,108 @@ import OpenKit
 import SwiftUI
 
 public struct SettingsView: View {
+    private enum SettingsTab: Hashable, CaseIterable {
+        case general
+        case hiddenApps
+
+        var title: String {
+            switch self {
+            case .general: "General"
+            case .hiddenApps: "Hidden Apps"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape"
+            case .hiddenApps: "eye.slash"
+            }
+        }
+
+        var fill: Color {
+            switch self {
+            case .general: .indigo
+            case .hiddenApps: .pink
+            }
+        }
+    }
+
     @Bindable private var model: LauncherModel
+    @State private var selectedTab: SettingsTab = .general
+    @State private var columnVisibility = NavigationSplitViewVisibility.all
 
     public init(model: LauncherModel) {
         self.model = model
     }
 
     public var body: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            List(selection: sidebarSelection) {
+                ForEach(SettingsTab.allCases, id: \.self) { tab in
+                    HStack(spacing: 10) {
+                        SettingsTabIcon(symbol: tab.symbol, fill: tab.fill)
+                        Text(tab.title)
+                    }
+                    .tag(tab)
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 230)
+        } detail: {
+            pane
+                .navigationTitle(selectedTab.title)
+        }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 640, minHeight: 440)
+        .onAppear { model.refreshLoginState() }
+    }
+
+    private var sidebarSelection: Binding<SettingsTab?> {
+        Binding(get: { selectedTab }, set: { selectedTab = $0 ?? selectedTab })
+    }
+
+    @ViewBuilder private var pane: some View {
+        switch selectedTab {
+        case .general:
+            GeneralPane(model: model)
+        case .hiddenApps:
+            HiddenAppsPane(model: model)
+        }
+    }
+}
+
+private struct SettingsTabIcon: View {
+    let symbol: String
+    let fill: Color
+    var size: CGFloat = 20
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size / 3, style: .continuous)
+                .fill(fill.gradient)
+            Image(systemName: symbol)
+                .symbolVariant(.fill)
+                .foregroundStyle(.white)
+                .font(.system(size: size * 0.55, weight: .semibold))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+// MARK: - General
+
+private struct GeneralPane: View {
+    @Bindable var model: LauncherModel
+
+    var body: some View {
         Form {
             Section("Shortcut") {
                 KeyboardShortcuts.Recorder("Toggle Open", name: .toggleOpen)
+                Text("Press from anywhere to open the launcher.")
+                    .settingDescription()
             }
-            Section("General") {
+
+            Section("Behavior") {
                 Toggle("Launch at login", isOn: Binding(
                     get: { model.launchAtLoginEnabled },
                     set: { model.setLaunchAtLogin($0) }
@@ -25,19 +115,104 @@ public struct SettingsView: View {
                     set: { model.setIncludeSystemApps($0) }
                 ))
             }
+
+            Section("Index") {
+                LabeledContent("Indexed apps") {
+                    Text("\(model.appIndex.count)")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Button("Rebuild Index") { Task { await model.reindex() } }
+                    .disabled(model.isReindexing)
+            }
+
             Section {
-                Button("Rebuild index") { Task { await model.reindex() } }
                 Button("Quit Open", role: .destructive) { NSApp.terminate(nil) }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 420, height: 320)
-        .onAppear { model.refreshLoginState() }
+    }
+}
+
+// MARK: - Hidden Apps
+
+private struct HiddenAppsPane: View {
+    @Bindable var model: LauncherModel
+
+    private let columns = [GridItem(.adaptive(minimum: 96), spacing: 12)]
+
+    var body: some View {
+        let hidden = model.hiddenAppEntries
+        Group {
+            if hidden.isEmpty {
+                ContentUnavailableView(
+                    "No Hidden Apps",
+                    systemImage: "eye.slash",
+                    description: Text("Hide an app from the launcher's actions menu (⌘K) and it will appear here.")
+                )
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(hidden) { app in
+                            HiddenAppCell(app: app) {
+                                withAnimation(.snappy(duration: 0.2)) {
+                                    if let bundleID = app.bundleID { model.unhide(bundleID) }
+                                }
+                            }
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+        }
+    }
+}
+
+private struct HiddenAppCell: View {
+    let app: AppEntry
+    let unhide: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: unhide) {
+            VStack(spacing: 8) {
+                AppIconView(url: app.url)
+                    .frame(width: 48, height: 48)
+                    .grayscale(hovering ? 0 : 1)
+                    .opacity(hovering ? 1 : 0.7)
+                Text(hovering ? "Unhide" : app.name)
+                    .font(.caption)
+                    .foregroundStyle(hovering ? Color.accentColor : .secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 6)
+            .background(
+                .quaternary.opacity(hovering ? 0.6 : 0.3),
+                in: .rect(cornerRadius: 12)
+            )
+            .contentShape(.rect(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Click to unhide \(app.name)")
+    }
+}
+
+// MARK: - Helpers
+
+private extension View {
+    func settingDescription() -> some View {
+        font(.caption)
+            .foregroundStyle(.secondary)
     }
 }
 
 #if DEBUG
 #Preview("Settings") {
     SettingsView(model: .preview())
+        .frame(width: 720, height: 520)
 }
 #endif

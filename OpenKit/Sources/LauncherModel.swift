@@ -11,6 +11,7 @@ public final class LauncherModel {
     @ObservationIgnored @Shared(.appIndex) public var appIndex: IdentifiedArrayOf<AppEntry> = []
     @ObservationIgnored @Shared(.launchStats) public var launchStats: [String: LaunchStat] = [:]
     @ObservationIgnored @Shared(.appAliases) public var appAliases: [String: [String]] = [:]
+    @ObservationIgnored @Shared(.hiddenApps) public var hiddenApps: Set<String> = []
     @ObservationIgnored @Shared(.hasLaunchedBefore) public var hasLaunchedBefore: Bool = false
     @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps: Bool = true
 
@@ -38,7 +39,11 @@ public final class LauncherModel {
 
     public var filteredApps: [AppEntry] {
         let now = date.now
-        let apps = Array(appIndex)
+        let hidden = hiddenApps
+        let apps = Array(appIndex).filter { app in
+            guard let bundleID = app.bundleID else { return true }
+            return !hidden.contains(bundleID)
+        }
         guard !searchText.isEmpty else {
             return apps.sorted { lhs, rhs in
                 let left = frecencyScore(lhs, now)
@@ -198,6 +203,23 @@ public final class LauncherModel {
             aliases[bundleID]?.removeAll { $0 == alias }
             if aliases[bundleID]?.isEmpty == true { aliases[bundleID] = nil }
         }
+    }
+
+    public func hideFromSearch(_ app: AppEntry) {
+        guard let bundleID = app.bundleID else { return }
+        $hiddenApps.withLock { _ = $0.insert(bundleID) }
+        if selection == app { selection = filteredApps.first }
+    }
+
+    public func unhide(_ bundleID: String) {
+        $hiddenApps.withLock { _ = $0.remove(bundleID) }
+    }
+
+    /// Hidden apps resolved against the index, for the settings grid.
+    public var hiddenAppEntries: [AppEntry] {
+        appIndex
+            .filter { app in app.bundleID.map(hiddenApps.contains) ?? false }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     public func refreshLoginState() {

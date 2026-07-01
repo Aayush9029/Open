@@ -81,6 +81,12 @@ private final class PanelHost: NSObject, NSWindowDelegate {
         let glass = NSGlassEffectView()
         glass.contentView = content
         glass.cornerRadius = 20
+        // Clip the glass rim and its legibility backing to the rounded shape,
+        // otherwise a square-cornered plate peeks out at the window corners.
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 20
+        glass.layer?.masksToBounds = true
+        panel.hasShadow = true
         panel.contentView = glass
         panel.delegate = self
         self.panel = panel
@@ -89,6 +95,7 @@ private final class PanelHost: NSObject, NSWindowDelegate {
     func show() {
         reposition()
         panel?.makeKeyAndOrderFront(nil)
+        panel?.invalidateShadow()
     }
 
     func hide() {

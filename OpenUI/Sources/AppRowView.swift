@@ -8,8 +8,11 @@ struct AppRowView: View {
     let aliases: [String]
     let isSelected: Bool
 
-    /// The matched alias wins so results never look arbitrary; otherwise the first saved alias.
-    private var chipAlias: String? { alias ?? aliases.first }
+    /// The matched alias leads so results never look arbitrary; up to three chips total.
+    private var chipAliases: [String] {
+        guard let alias else { return Array(aliases.prefix(3)) }
+        return Array(([alias] + aliases.filter { $0 != alias }).prefix(3))
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -18,13 +21,15 @@ struct AppRowView: View {
             SearchHighlightText(text: app.name, query: query)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            if let chipAlias {
-                Text(chipAlias)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.white.opacity(0.1), in: .capsule)
+            HStack(spacing: 4) {
+                ForEach(chipAliases, id: \.self) { chip in
+                    Text(chip)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.1), in: .capsule)
+                }
             }
         }
         .font(.system(size: 15))

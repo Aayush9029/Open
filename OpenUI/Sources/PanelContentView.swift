@@ -65,7 +65,10 @@ public struct PanelContentView: View {
     // MARK: Results list
 
     private var resultsList: some View {
-        ScrollViewReader { proxy in
+        // Read the alias map in the tracked body: reads inside LazyVStack row closures are
+        // deferred, so they alone never register observation and rows would go stale.
+        let aliasMap = model.appAliases
+        return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     Text("Results")
@@ -78,7 +81,7 @@ public struct PanelContentView: View {
                             app: app,
                             query: model.searchText,
                             alias: model.matchedAlias(for: app, query: model.searchText),
-                            aliases: model.aliases(for: app),
+                            aliases: app.bundleID.flatMap { aliasMap[$0] } ?? [],
                             isSelected: app == model.selection
                         )
                         .id(app.id)
@@ -180,9 +183,10 @@ public struct PanelContentView: View {
                             Text("\(count)")
                                 .foregroundStyle(.secondary)
                         }
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                        HStack(spacing: 3) {
+                            KeyCap(text: "⌘")
+                            KeyCap(text: "A")
+                        }
                     }
                 } action: {
                     setSurface(.aliases)
@@ -323,6 +327,10 @@ public struct PanelContentView: View {
                 .keyboardShortcut(",", modifiers: .command)
             Button("Actions") { setSurface(surface == .collapsed ? .actions : .collapsed) }
                 .keyboardShortcut("k", modifiers: .command)
+            if surface != .collapsed {
+                Button("Aliases") { setSurface(.aliases) }
+                    .keyboardShortcut("a", modifiers: .command)
+            }
             Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }
                 .keyboardShortcut("r", modifiers: .command)
             Button("Quit") { NSApp.terminate(nil) }

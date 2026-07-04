@@ -44,12 +44,9 @@ struct AppRowView: View {
     }
 }
 
-/// `⌘ n` badge riding the row's trailing edge, fading the content beneath it out with a
-/// left-to-right progressive frost so it reads as a floating overlay, not a column.
+/// `⌘ n` badge riding the row's trailing edge.
 private struct ShortcutHintOverlay: View {
     let hint: String
-
-    private let badgeWidth: CGFloat = 52
 
     var body: some View {
         HStack(spacing: 4) {
@@ -63,18 +60,6 @@ private struct ShortcutHintOverlay: View {
         .background(.white.opacity(0.16), in: .rect(cornerRadius: 6))
         .shadow(color: .black.opacity(0.35), radius: 5, y: 1)
         .padding(.trailing, 10)
-        .frame(width: badgeWidth * 4, alignment: .trailing)
-        .background {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .mask {
-                    LinearGradient(
-                        colors: [.clear, .black.opacity(0.85), .black],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                }
-        }
     }
 }
 

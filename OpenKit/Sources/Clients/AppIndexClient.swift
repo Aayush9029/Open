@@ -32,7 +32,12 @@ private actor AppIndexer {
 
     func scan(includeSystemApps: Bool) -> IdentifiedArrayOf<AppEntry> {
         let fileManager = FileManager.default
-        var roots: [URL] = [URL(filePath: "/Applications")]
+        var roots: [URL] = [
+            URL(filePath: "/Applications"),
+            // Safari is exposed as a hidden symlink in /Applications on current macOS releases.
+            // Scanning its real cryptex location keeps it launchable without indexing all hidden files.
+            URL(filePath: "/System/Cryptexes/App/System/Applications"),
+        ]
         if includeSystemApps {
             roots.append(URL(filePath: "/System/Applications"))
             roots.append(URL(filePath: "/System/Applications/Utilities"))

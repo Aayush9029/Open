@@ -8,7 +8,8 @@ public struct PanelContentView: View {
 
     @State private var surface: ActionSurface = .collapsed
     @State private var newAlias = ""
-    @State private var commandHeld = false
+    @State private var showCommandDigitHints = false
+    @State private var commandDigitHintTask: Task<Void, Never>?
     @State private var selectedAliasIndex: Int?
     @FocusState private var searchFocused: Bool
     @FocusState private var aliasFocused: Bool
@@ -36,7 +37,7 @@ public struct PanelContentView: View {
                     selection: model.selection,
                     aliasMap: aliasMap,
                     matchedAlias: { model.matchedAlias(for: $0, query: model.searchText) },
-                    shortcutHint: { commandHeld ? digitHint(for: $0) : nil },
+                    shortcutHint: { showCommandDigitHints ? digitHint(for: $0) : nil },
                     onSelect: { model.selection = $0 },
                     onOpen: { model.submit($0) }
                 )
@@ -51,7 +52,7 @@ public struct PanelContentView: View {
             setSurface(.collapsed)
         }
         .onModifierKeysChanged(mask: .command) { _, new in
-            commandHeld = new.contains(.command)
+            setCommandDigitHintsArmed(new.contains(.command))
         }
         .onKeyPress(.upArrow) { handleArrow(-1) }
         .onKeyPress(.downArrow) { handleArrow(1) }
@@ -351,6 +352,29 @@ public struct PanelContentView: View {
     }
 
     // MARK: ⌘-digit quick launch
+
+    private func setCommandDigitHintsArmed(_ isArmed: Bool) {
+        commandDigitHintTask?.cancel()
+        commandDigitHintTask = nil
+
+        guard isArmed else {
+            withAnimation(.easeOut(duration: 0.08)) {
+                showCommandDigitHints = false
+            }
+            return
+        }
+
+        commandDigitHintTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.12)) {
+                    showCommandDigitHints = true
+                }
+                commandDigitHintTask = nil
+            } catch {}
+        }
+    }
 
     /// Rows 1–9 map to ⌘1–⌘9; the tenth row takes ⌘0, matching the digit order on the keyboard.
     private func digitHint(for index: Int) -> String? {

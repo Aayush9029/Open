@@ -16,43 +16,50 @@ struct ResultsListView: View {
     }
 
     var body: some View {
-        if apps.isEmpty, !query.isEmpty {
-            ContentUnavailableView.search(text: query)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        Text(header)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+        ScrollViewReader { proxy in
+            ScrollView {
+                Group {
+                    if apps.isEmpty, !query.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                            .frame(maxWidth: .infinity)
                             .padding(.horizontal, 18)
-                            .padding(.vertical, 6)
-                        ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
-                            AppRowView(
-                                app: app,
-                                query: query,
-                                alias: matchedAlias(app),
-                                aliases: app.bundleID.flatMap { aliasMap[$0] } ?? [],
-                                shortcutHint: shortcutHint(index),
-                                isSelected: app == selection
-                            )
-                            .id(app.id)
-                            .onTapGesture { onSelect(app) }
-                            .simultaneousGesture(TapGesture(count: 2).onEnded { onOpen(app) })
+                            .padding(.top, 72)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            Text(header)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 6)
+                            ForEach(Array(apps.enumerated()), id: \.element.id) { index, app in
+                                AppRowView(
+                                    app: app,
+                                    query: query,
+                                    alias: matchedAlias(app),
+                                    aliases: app.bundleID.flatMap { aliasMap[$0] } ?? [],
+                                    shortcutHint: shortcutHint(index),
+                                    isSelected: app == selection
+                                )
+                                .id(app.id)
+                                .onTapGesture { onSelect(app) }
+                                .simultaneousGesture(TapGesture(count: 2).onEnded { onOpen(app) })
+                            }
                         }
+                        .padding(.horizontal, 8)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 84)
                 }
-                .scrollIndicators(.hidden)
-                .onChange(of: selection) { _, selected in
-                    guard let selected else { return }
-                    withAnimation(.easeOut(duration: 0.1)) {
-                        proxy.scrollTo(selected.id, anchor: .center)
-                    }
+                .padding(.bottom, 84)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .scrollIndicators(.hidden)
+            .onChange(of: selection) { _, selected in
+                guard let selected else { return }
+                withAnimation(.easeOut(duration: 0.1)) {
+                    proxy.scrollTo(selected.id, anchor: .center)
                 }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 

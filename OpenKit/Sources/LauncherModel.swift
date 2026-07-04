@@ -36,6 +36,8 @@ public final class LauncherModel {
     static let frecencySaturation = 3.0
     /// Flat bonus added to a query→alias match so user-defined aliases outrank incidental name hits.
     static let aliasBonus = 50
+    private static let safariBundleID = "com.apple.Safari"
+    private static let safariAppURL = URL(filePath: "/System/Cryptexes/App/System/Applications/Safari.app")
 
     public var filteredApps: [AppEntry] {
         let now = date.now
@@ -88,7 +90,7 @@ public final class LauncherModel {
 
     public func task() async {
         launchAtLoginEnabled = loginItemClient.isEnabled()
-        if appIndex.isEmpty {
+        if appIndex.isEmpty || needsAppIndexRepair {
             await reindex()
         }
         if selection == nil { selection = filteredApps.first }
@@ -243,5 +245,10 @@ public final class LauncherModel {
             stat.record(at: now)
             stats[bundleID] = stat
         }
+    }
+
+    private var needsAppIndexRepair: Bool {
+        appIndex[id: AppEntry.ID(rawValue: Self.safariBundleID)] == nil
+            && FileManager.default.fileExists(atPath: Self.safariAppURL.path)
     }
 }

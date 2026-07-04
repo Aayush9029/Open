@@ -33,6 +33,7 @@ let project = Project(
             ],
             settings: .settings(
                 base: [
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "ENABLE_HARDENED_RUNTIME": "YES",
                     "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/../Frameworks",
                     "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",

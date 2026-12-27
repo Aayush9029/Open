@@ -415,6 +415,44 @@ struct LauncherModelTests {
         #expect(Set(entries.map(\.id)).count == entries.count)
     }
 
+    @Test func typingLetterByLetterFindsTheSameAsAFreshSearch() {
+        let words = ["Safari", "Notes", "Café Réseau", "iTerm", "X-Code", "System Settings", "メモ", "a b", "Photo Booth", "GarageBand", "sa", "Tests 2"]
+        var random = SplitMix(state: 42)
+        let apps = (0..<120).map { app("\(words[$0 % words.count]) \(words[($0 * 7 + 3) % words.count]) \($0)", id: "id\($0)") }
+        func make() -> LauncherModel {
+            let model = model(apps)
+            setLaunches(model, ["id3": 4, "id17": 40, "id60": 1])
+            model.addAlias("été web", to: apps[5])
+            return model
+        }
+        let typed = make()
+        let letters = Array("safnotesxcoé メ2-b")
+        for _ in 0..<1500 {
+            switch Int.random(in: 0..<10, using: &random) {
+            case 0: typed.searchText = ""
+            case 1, 2, 3: typed.searchText = String(typed.searchText.dropLast())
+            case 4: typed.searchText = String(letters.randomElement(using: &random)!) + typed.searchText
+            default: typed.searchText.append(letters.randomElement(using: &random)!)
+            }
+            if typed.searchText.count > 6 { typed.searchText = "" }
+            let fresh = make()
+            fresh.searchText = typed.searchText
+            #expect(typed.filteredApps.map(\.id) == fresh.filteredApps.map(\.id), "\(typed.searchText)")
+        }
+    }
+
+    private struct SplitMix: RandomNumberGenerator {
+        var state: UInt64
+
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
     // MARK: Aliases
 
     @Test func aliasSurfacesAppWhoseNameDoesNotMatch() {

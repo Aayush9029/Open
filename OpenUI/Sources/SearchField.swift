@@ -17,7 +17,7 @@ struct SearchField: NSViewRepresentable {
         field.model = model
         field.delegate = context.coordinator
         field.font = .systemFont(ofSize: 24)
-        field.placeholderString = "Search apps, settings and menus"
+        field.placeholderString = model.scope.prompt
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -47,10 +47,19 @@ struct SearchField: NSViewRepresentable {
             parent.model.searchText = field.stringValue
         }
 
+        @MainActor private func moveSideways(_ offset: Int) -> Bool {
+            parent.model.moveSelection(by: offset)
+            return true
+        }
+
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             switch selector {
             case #selector(NSResponder.moveUp): parent.onMove(-1)
             case #selector(NSResponder.moveDown): parent.onMove(1)
+            case #selector(NSResponder.moveLeft) where parent.model.scope.columns > 1:
+                moveSideways(-1)
+            case #selector(NSResponder.moveRight) where parent.model.scope.columns > 1:
+                moveSideways(1)
             case #selector(NSResponder.deleteBackward), #selector(NSResponder.deleteForward): parent.onDelete()
             case #selector(NSResponder.insertNewline):
                 {
@@ -69,6 +78,7 @@ final class ModelTextField: NSTextField {
     /// AppKit re-runs layout when the query changes, which covers resets made by the model.
     override func layout() {
         if let query = model?.searchText, stringValue != query { stringValue = query }
+        if let prompt = model?.scope.prompt, placeholderString != prompt { placeholderString = prompt }
         super.layout()
     }
 }

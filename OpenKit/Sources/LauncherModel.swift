@@ -16,6 +16,8 @@ public final class LauncherModel {
     @ObservationIgnored @Shared(.hasRequestedMenuAccess) private var hasRequestedMenuAccess
     @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps
 
+    @ObservationIgnored @Shared(.keepsClipboardHistory) public var keepsClipboardHistory: Bool
+
     /// Updates the selection in the same transaction, so a keystroke costs one view update, not two.
     public var searchText = "" {
         didSet { if searchText != oldValue { searchChanged() } }
@@ -28,6 +30,11 @@ public final class LauncherModel {
     public private(set) var hasSelection = false
     public var isReindexing = false
     public private(set) var settingsIndex: [AppEntry] = []
+    public private(set) var commands: [AppEntry] = []
+    public private(set) var scope = Scope.root
+    /// Entries of the open scope. Loaded when it opens and dropped with the panel to save memory.
+    private var scopeItems: [AppEntry] = []
+    public private(set) var isScopeLoaded = false
     /// Commands of the app in use, read again each time the panel opens.
     public private(set) var menuItems: [AppEntry] = []
     public private(set) var canSearchMenuItems = false
@@ -37,6 +44,8 @@ public final class LauncherModel {
     @ObservationIgnored @Dependency(\.appIndexClient) private var appIndexClient
     @ObservationIgnored @Dependency(\.settingsIndexClient) private var settingsIndexClient
     @ObservationIgnored @Dependency(\.menuItemClient) private var menuItemClient
+    @ObservationIgnored @Dependency(\.commandClient) private var commandClient
+    @ObservationIgnored @Dependency(\.snippetClient) private var snippetClient
     @ObservationIgnored @Dependency(\.appLauncherClient) private var appLauncherClient
     @ObservationIgnored @Dependency(\.windowClient) private var windowClient
     @ObservationIgnored @Dependency(\.loginItemClient) private var loginItemClient
@@ -56,12 +65,20 @@ public final class LauncherModel {
     private static let safariAppURL = URL(filePath: "/System/Cryptexes/App/System/Applications/Safari.app")
 
     @ObservationIgnored private var searchCache = SearchCache()
+    @ObservationIgnored private var scopeCache = SearchCache()
 
     public var filteredApps: [AppEntry] {
-        searchCache.results(
+        guard scope == .root else {
+            return scopeCache.results(
+                query: searchText,
+                input: .init(apps: [], commands: [], settings: [], menuItems: scopeItems, aliases: [:], hidden: [], stats: launchStats),
+                now: date.now
+            )
+        }
+        return searchCache.results(
             query: searchText,
             input: .init(
-                apps: appIndex, settings: settingsIndex, menuItems: menuItems,
+                apps: appIndex, commands: commands, settings: settingsIndex, menuItems: menuItems,
                 aliases: appAliases, hidden: hiddenApps, stats: launchStats
             ),
             now: date.now
@@ -75,6 +92,8 @@ public final class LauncherModel {
 
     public func task() async {
         launchAtLoginEnabled = loginItemClient.isEnabled()
+        refreshCommands()
+        snippetClient.recordClipboard(keepsClipboardHistory)
         if appIndex.isEmpty || needsAppIndexRepair {
             await reindex()
         }
@@ -110,6 +129,22 @@ public final class LauncherModel {
         selection = apps[next]
     }
 
+    /// Moves up or down. In a grid this keeps the column and stops at the edges.
+    public func moveSelection(rows: Int) {
+        guard scope.columns > 1 else { return moveSelection(by: rows) }
+        let items = filteredApps
+        guard let index = items.firstIndex(where: { $0.id == selection?.id }) else {
+            selection = items.first
+            return
+        }
+        let next = index + rows * scope.columns
+        if next >= items.count, index / scope.columns < (items.count - 1) / scope.columns {
+            selection = items.last
+        } else if items.indices.contains(next) {
+            selection = items[next]
+        }
+    }
+
     public func submit(_ app: AppEntry) {
         launch(app)
     }
@@ -128,7 +163,15 @@ public final class LauncherModel {
 
     public func launch(_ app: AppEntry) {
         recordLaunch(app)
-        if app.menuItem != nil {
+        if let scope = app.command?.scope {
+            open(scope)
+            return
+        }
+        if let command = app.command {
+            Task { [commandClient] in await commandClient.run(command) }
+        } else if let snippet = app.snippet {
+            Task { [snippetClient] in await snippetClient.insert(snippet) }
+        } else if app.menuItem != nil {
             Task { [menuItemClient] in await menuItemClient.perform(app.id) }
         } else {
             Task { [appLauncherClient] in await appLauncherClient.launch(app) }
@@ -152,6 +195,7 @@ public final class LauncherModel {
     }
 
     public func show() {
+        refreshCommands()
         scanMenuItems()
         windowClient.reposition()
         windowClient.show()
@@ -169,7 +213,50 @@ public final class LauncherModel {
         Task { await reindex() }
     }
 
+    public func open(_ newScope: Scope) {
+        scope = newScope
+        scopeItems = []
+        isScopeLoaded = false
+        searchText = ""
+        searchChanged()
+        Task { [snippetClient] in
+            let items = newScope == .emoji ? await snippetClient.emoji() : await snippetClient.clipboard()
+            guard scope == newScope, !isScopeLoaded else { return }
+            scopeItems = items
+            isScopeLoaded = true
+            searchChanged()
+        }
+    }
+
+    /// Returns to the full search. Reports `false` when it was already open.
+    @discardableResult
+    public func leaveScope() -> Bool {
+        guard scope != .root else { return false }
+        resetSearch()
+        return true
+    }
+
+    private func refreshCommands() {
+        let new = commandClient.list()
+        if commands != new { commands = new }
+    }
+
+    public func setKeepsClipboardHistory(_ keeps: Bool) {
+        $keepsClipboardHistory.withLock { $0 = keeps }
+        snippetClient.recordClipboard(keeps)
+    }
+
+    public func clearClipboardHistory() {
+        Task { [snippetClient] in await snippetClient.clearClipboard() }
+    }
+
     private func resetSearch() {
+        if scope != .root {
+            scope = .root
+            scopeItems = []
+            isScopeLoaded = false
+            scopeCache = SearchCache()
+        }
         if !searchText.isEmpty { searchText = "" }
         let first = filteredApps.first
         if selection != first { selection = first }
@@ -226,7 +313,7 @@ public final class LauncherModel {
 
     /// Hidden apps resolved against the index, for the settings grid.
     public var hiddenAppEntries: [AppEntry] {
-        (Array(appIndex) + settingsIndex)
+        (Array(appIndex) + commands + settingsIndex)
             .filter { app in app.bundleID.map(hiddenApps.contains) ?? false }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -264,12 +351,12 @@ public final class LauncherModel {
     }
 
     private func recordLaunch(_ app: AppEntry) {
-        guard let bundleID = app.bundleID else { return }
+        guard let key = app.statKey else { return }
         let now = date.now
         $launchStats.withLock { stats in
-            var stat = stats[bundleID] ?? LaunchStat()
+            var stat = stats[key] ?? LaunchStat()
             stat.record(at: now)
-            stats[bundleID] = stat
+            stats[key] = stat
         }
     }
 

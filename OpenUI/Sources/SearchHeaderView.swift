@@ -11,9 +11,21 @@ struct SearchHeaderView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 20))
+            if model.scope == .root {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 20))
+                    .foregroundStyle(.secondary)
+            } else {
+                Button { model.leaveScope() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 24)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .accessibilityLabel("Back")
+            }
             SearchField(model: model, onSubmit: onSubmit, onMove: onMove, onDelete: onDelete)
                 .focused(isFocused)
             Button(action: onOpenSettings) {

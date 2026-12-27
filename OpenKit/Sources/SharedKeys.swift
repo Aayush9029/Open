@@ -53,6 +53,10 @@ public extension SharedKey where Self == AppStorageKey<Bool>.Default {
         Self[.appStorage("has_requested_menu_access"), default: false]
     }
 
+    static var keepsClipboardHistory: Self {
+        Self[.appStorage("keeps_clipboard_history"), default: true]
+    }
+
     static var includeSystemApps: Self {
         Self[.appStorage("include_system_apps"), default: true]
     }

@@ -27,7 +27,40 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         }
     }
 
-    public var isApp: Bool { setting == nil && menuItem == nil }
+    /// Set when the entry is one of the launcher's own actions.
+    public let command: Command?
+
+    /// Set when the entry inserts text into the app in use.
+    public let snippet: Snippet?
+
+    public struct Snippet: Codable, Hashable, Sendable {
+        public enum Kind: String, Codable, Sendable { case emoji, clipboard }
+
+        public let kind: Kind
+        public let text: String
+        public let keywords: String
+        public let sourceName: String?
+        public let sourceURL: URL?
+        /// Row of a clipboard entry whose `text` can be shortened.
+        public let storedID: Int64?
+
+        public init(
+            kind: Kind, text: String, keywords: String = "",
+            sourceName: String? = nil, sourceURL: URL? = nil, storedID: Int64? = nil
+        ) {
+            self.kind = kind
+            self.text = text
+            self.keywords = keywords
+            self.sourceName = sourceName
+            self.sourceURL = sourceURL
+            self.storedID = storedID
+        }
+    }
+
+    public var isApp: Bool { setting == nil && menuItem == nil && command == nil && snippet == nil }
+
+    /// Usage counts are kept for everything except clipboard entries, which expire within a week.
+    var statKey: String? { bundleID ?? (snippet?.kind == .emoji ? id.rawValue : nil) }
 
     public struct Setting: Codable, Hashable, Sendable {
         public let pane: String
@@ -43,10 +76,19 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         }
     }
 
-    public var iconURL: URL { menuItem == nil ? setting?.iconURL ?? url : Self.menuIconURL }
+    /// `symbol:` and `emoji:` icons are drawn, because these entries have no icon file.
+    public var iconURL: URL {
+        if menuItem != nil { return Self.menuIconURL }
+        if let command { return URL(string: "symbol:\(command.symbol)")! }
+        if let snippet { return snippet.kind == .emoji ? url : Self.clipIconURL }
+        return setting?.iconURL ?? url
+    }
 
-    /// Drawn from an SF Symbol, because a menu item has no icon file.
     public static let menuIconURL = URL(string: "symbol:filemenu.and.selection")!
+    static let clipURL = URL(string: "clip:")!
+    private static let clipIconURL = URL(string: "symbol:text.alignleft")!
+    private static let screenshotURL = URL(filePath: "/System/Applications/Utilities/Screenshot.app")
+    private static let systemIconURL = URL(string: "symbol:gearshape.fill")!
     private static let systemSettingsURL = URL(filePath: "/System/Applications/System Settings.app")
 
     /// Secondary text after the name: the settings page, or the menu path and its shortcut.
@@ -57,13 +99,21 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         return setting.flatMap { $0.isPane ? nil : $0.pane }
     }
 
-    /// The app a setting or menu item belongs to. `nil` for apps themselves.
+    /// Where the entry lives, shown at the end of its row. `nil` for apps themselves.
     public var source: (name: String, iconURL: URL)? {
         if let menuItem { return (menuItem.appName, url) }
+        if let command { return command.isScreenshot ? ("Screenshot", Self.screenshotURL) : ("System", Self.systemIconURL) }
+        if let snippet {
+            guard let name = snippet.sourceName, let url = snippet.sourceURL else { return nil }
+            return (name, url)
+        }
         return setting == nil ? nil : ("System Settings", Self.systemSettingsURL)
     }
 
-    public init(id: ID, name: String, bundleID: String?, url: URL, version: String?, setting: Setting? = nil, menuItem: MenuItem? = nil) {
+    public init(
+        id: ID, name: String, bundleID: String?, url: URL, version: String?, setting: Setting? = nil, menuItem: MenuItem? = nil,
+        command: Command? = nil, snippet: Snippet? = nil
+    ) {
         self.id = id
         self.name = name
         self.bundleID = bundleID
@@ -71,5 +121,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         self.version = version
         self.setting = setting
         self.menuItem = menuItem
+        self.command = command
+        self.snippet = snippet
     }
 }

@@ -1,6 +1,6 @@
 # Open
 
-Open is a macOS app launcher: a hot key shows a Liquid Glass panel that fuzzy-matches installed apps, ranks them by frecency, and supports aliases and an actions panel. Status: prototype (0.1.0), paused since July 2026. Private repository `Aayush9029/Open`.
+Open is a macOS app launcher: a hot key shows a Liquid Glass panel that fuzzy-matches installed apps, ranks them by frecency, and supports aliases and an actions panel. It also searches System Settings, menu items and built-in commands (screenshots, dark mode, emoji, clipboard history). Status: prototype (0.1.0), paused since July 2026. Private repository `Aayush9029/Open`.
 
 Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sharing, IdentifiedCollections, Tagged, IssueReporting), KeyboardShortcuts.
 
@@ -11,7 +11,7 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 | Resolve packages | `tuist install` |
 | Generate the workspace | `tuist generate --no-open` |
 | Build | `xcodebuild build -workspace Open.xcworkspace -scheme Open -destination 'platform=macOS'` |
-| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only), `--snapshot <dir>` (pictures) `--query <text>…` (top results) or `--menus` (menu scanner on its own menus; needs Accessibility access) |
+| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only), `--snapshot <dir>` (pictures) `--query <text>…` (top results), `--clipboard` (search over 5,000 clips) or `--menus` (menu scanner on its own menus; needs Accessibility access) |
 | Test | `xcodebuild test -workspace Open.xcworkspace -scheme OpenKit -destination 'platform=macOS'` |
 
 ## Architecture
@@ -32,3 +32,6 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - The search field and results list are AppKit views that observe the model in `layout()`. Keep typing and arrow keys out of the SwiftUI graph, and do not read `searchText` or `selection` in `PanelContentView.body`.
 - System Settings results come from the `searchTerms` files inside Apple's Settings extensions (`SettingsIndexClient`). Add a missing keyword to `extraKeywords`. Keep word-start matching for settings, because fuzzy matches would bury apps.
 - Menu bar search (`MenuItemClient`) needs Accessibility access and reads the app that owns the menu bar each time the panel opens. An empty query shows only apps.
+- Built-in commands are cases of `Command`, run by `CommandClient`. A command with a `scope` opens a list inside the panel (`SnippetClient`) instead of closing it.
+- Clipboard history (`ClipboardStore`) keeps text for 7 days in a private SQLite file and skips content marked as concealed. Never write copied text to logs, `launchStats` or any other file. The list loads short previews and is searched in memory; the full text is read on paste.
+- Toggle Desktop Icons must relaunch Finder with `terminate()`, because Finder reads the setting only at launch. Do not kill it, since it can be copying files.

@@ -11,6 +11,8 @@ import Testing
     $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
     $0.windowClient = .noop
     $0.menuItemClient = .noop
+    $0.commandClient = .noop
+    $0.snippetClient = .noop
     $0.appLauncherClient = AppLauncherClient(launch: { _ in }, revealInFinder: { _ in }, isRunning: { _ in false })
 })
 struct LauncherModelTests {
@@ -189,6 +191,109 @@ struct LauncherModelTests {
             model.panelDidClose()
             #expect(model.menuItems.isEmpty)
         }
+    }
+
+    // MARK: Commands
+
+    @Test func commandsMatchByWordAndRun() async {
+        let ran = LockIsolated<[Command]>([])
+        await withDependencies {
+            $0.menuItemClient = .noop
+            $0.commandClient.list = { Command.allCases.map { $0.entry() } }
+            $0.commandClient.run = { command in ran.withValue { $0.append(command) } }
+        } operation: {
+            let model = model([app("Xcode")])
+            model.show()
+            @MainActor func names(_ query: String) -> [String] {
+                model.searchText = query
+                return model.filteredApps.map(\.name)
+            }
+            expectNoDifference(names(""), ["Xcode"])
+            expectNoDifference(names("hide icons"), ["Show Desktop Icons"])
+            expectNoDifference(Array(names("record").prefix(3)), ["Record Area", "Record Screen", "Record Window"])
+            expectNoDifference(names("darkmode"), ["Toggle Dark Mode"])
+            expectNoDifference(names("dark mode"), ["Toggle Dark Mode"])
+            model.submitSelected()
+            while ran.value.isEmpty { await Task.yield() }
+            expectNoDifference(ran.value, [.toggleDarkMode])
+            #expect(model.launchStats["command:toggleDarkMode"]?.launchCount == 1)
+        }
+    }
+
+    @Test func clipboardScopeKeepsCopyOrderAndLeavesNoStats() async {
+        let inserted = LockIsolated<[String]>([])
+        func clip(_ text: String) -> AppEntry {
+            AppEntry(
+                id: .init(rawValue: "clip:\(text)"), name: text, bundleID: nil, url: URL(string: "clip:")!, version: nil,
+                snippet: .init(kind: .clipboard, text: text)
+            )
+        }
+        let clips = [clip("a longer clipboard text"), clip("board"), clip("other")]
+        await withDependencies {
+            $0.snippetClient.clipboard = { clips }
+            $0.snippetClient.insert = { snippet in inserted.withValue { $0.append(snippet.text) } }
+        } operation: {
+            let model = model([app("Xcode")])
+            model.launch(Command.clipboardHistory.entry())
+            while !model.isScopeLoaded { await Task.yield() }
+            expectNoDifference(model.filteredApps, clips)
+            model.searchText = "board"
+            expectNoDifference(model.filteredApps, Array(clips.prefix(2)))
+            model.submitSelected()
+            while inserted.value.isEmpty { await Task.yield() }
+            expectNoDifference(inserted.value, ["a longer clipboard text"])
+            expectNoDifference(Array(model.launchStats.keys), ["command:clipboardHistory"])
+            #expect(model.leaveScope())
+            expectNoDifference(model.filteredApps.map(\.name), ["Xcode"])
+            #expect(!model.leaveScope())
+        }
+    }
+
+    @Test func clipboardStoreForgetsAfterAWeekAndKeepsFullText() async throws {
+        let url = URL.temporaryDirectory.appending(component: "\(UUID().uuidString).sqlite")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = ClipboardStore(url: url)
+        let day: TimeInterval = 24 * 60 * 60
+        let long = String(repeating: "héllo ", count: 2000) + "end"
+        await store.add("old", sourceName: "Notes", sourceURL: nil, at: now)
+        await store.add("again", sourceName: nil, sourceURL: nil, at: now)
+        await store.add(long, sourceName: nil, sourceURL: nil, at: now + 3 * day)
+        await store.add("again", sourceName: nil, sourceURL: nil, at: now + 4 * day)
+        await store.add(" \n", sourceName: nil, sourceURL: nil, at: now + 4 * day)
+
+        let names = await store.entries(at: now + 7 * day - 1).map { $0.name.prefix(5) }
+        expectNoDifference(names, ["again", "héllo", "old"])
+        let kept = await store.entries(at: now + 7 * day)
+        expectNoDifference(kept.map { $0.name.prefix(5) }, ["again", "héllo"])
+        let id = try #require(kept.last?.snippet?.storedID)
+        #expect(await store.fullText(id) == long)
+        let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(permissions == 0o600)
+    }
+
+    @Test func liveEmojiIndexFindsEmojiByMeaning() async throws {
+        let emoji = EmojiIndexer.scan()
+        await withDependencies { $0.snippetClient.emoji = { emoji } } operation: {
+            let model = model([])
+            model.open(.emoji)
+            while model.filteredApps.isEmpty { await Task.yield() }
+            for (query, expected) in ["lol": "😂", "fire": "🔥", "lollipop": "🍭", "canada": "🇨🇦"] {
+                model.searchText = query
+                #expect(model.selection?.snippet?.text == expected)
+            }
+            model.searchText = ""
+            let grid = model.filteredApps
+            model.moveSelection(rows: 1)
+            model.moveSelection(by: 1)
+            #expect(model.selection == grid[Scope.emoji.columns + 1])
+            model.moveSelection(rows: -1)
+            model.moveSelection(rows: -1)
+            #expect(model.selection == grid[1])
+        }
+        #expect(emoji.first?.snippet?.text == "😀")
+        let joy = try #require(emoji.first { $0.snippet?.text == "😂" })
+        #expect(joy.snippet?.keywords.contains("chuckle") == true)
+        #expect(Set(emoji.map(\.id)).count == emoji.count)
     }
 
     @Test func liveSettingsIndexFindsDeepLinks() {

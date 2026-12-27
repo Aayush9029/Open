@@ -15,6 +15,8 @@ public final class IconCache {
 
     /// Rendered at exactly 2x so drawing at `points` copies pixels instead of resampling.
     func icon(for url: URL, points: Int) -> CGImage? {
+        // Thousands of emoji would fill the cache, and one is quick to draw.
+        if url.scheme == "emoji" { return Self.render(url, points: points) }
         let key = Key(url: url, points: points)
         if let cached = cache[key] { return cached }
         let image = autoreleasepool { Self.render(url, points: points) }
@@ -47,6 +49,8 @@ public final class IconCache {
         let bounds = NSRect(x: 0, y: 0, width: pixels, height: pixels)
         if url.scheme == "symbol" {
             drawSymbol(url.absoluteString.replacing("symbol:", with: ""), in: bounds)
+        } else if url.scheme == "emoji" {
+            drawEmoji(url.absoluteString.replacing("emoji:", with: "").removingPercentEncoding ?? "", in: bounds)
         } else {
             NSWorkspace.shared.icon(forFile: url.path).draw(in: bounds)
         }
@@ -62,9 +66,24 @@ public final class IconCache {
         NSBezierPath(roundedRect: tile, xRadius: tile.width * 0.24, yRadius: tile.width * 0.24).fill()
         let configuration = NSImage.SymbolConfiguration(pointSize: bounds.height * 0.46, weight: .medium)
             .applying(.init(paletteColors: [.white]))
-        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        guard let symbol = symbol(name)?
             .withSymbolConfiguration(configuration) else { return }
         symbol.draw(at: NSPoint(x: bounds.midX - symbol.size.width / 2, y: bounds.midY - symbol.size.height / 2),
                     from: .zero, operation: .sourceOver, fraction: 1)
+    }
+
+    /// Apple's Screenshot app draws "record window" with a symbol that isn't public.
+    private static func symbol(_ name: String) -> NSImage? {
+        if let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) { return image }
+        let selector = Selector(("imageWithPrivateSystemSymbolName:accessibilityDescription:"))
+        if NSImage.responds(to: selector),
+           let image = NSImage.perform(selector, with: name, with: nil)?.takeUnretainedValue() as? NSImage { return image }
+        return NSImage(systemSymbolName: name.replacing(".badge.record", with: ""), accessibilityDescription: nil)
+    }
+
+    private static func drawEmoji(_ emoji: String, in bounds: NSRect) {
+        let text = NSAttributedString(string: emoji, attributes: [.font: NSFont.systemFont(ofSize: bounds.height * 0.78)])
+        let size = text.size()
+        text.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
     }
 }

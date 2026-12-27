@@ -134,6 +134,17 @@ private struct GeneralPane: View {
                     .settingDescription()
             }
 
+            Section("Clipboard") {
+                Toggle("Keep clipboard history", isOn: Binding(
+                    get: { model.keepsClipboardHistory },
+                    set: { model.setKeepsClipboardHistory($0) }
+                ))
+                Button("Clear History", role: .destructive) { model.clearClipboardHistory() }
+                    .disabled(!model.keepsClipboardHistory)
+                Text("Keeps text you copy in any app for 7 days, on this Mac only. Items that password managers mark as private are skipped. Turning this off deletes the history.")
+                    .settingDescription()
+            }
+
             Section("Index") {
                 LabeledContent("Indexed apps") {
                     Text("\(model.appIndex.count)")

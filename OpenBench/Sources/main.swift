@@ -24,6 +24,17 @@ prepareDependencies {
     $0.windowClient = .noop
     $0.menuItemClient = .noop
     $0.menuItemClient.scan = { sampleMenuItems }
+    $0.commandClient.run = { _ in }
+    $0.snippetClient.recordClipboard = { _ in }
+    $0.snippetClient.insert = { _ in }
+    $0.snippetClient.clipboard = {
+        ["https://developer.apple.com/documentation/appkit", "let model = LauncherModel()", "Lunch at 12:30?"].map { text in
+            AppEntry(
+                id: .init(rawValue: "clip:\(text)"), name: text, bundleID: nil, url: URL(string: "clip:")!, version: nil,
+                snippet: .init(kind: .clipboard, text: text, sourceName: "Safari", sourceURL: URL(filePath: "/Applications/Safari.app"))
+            )
+        }
+    }
     $0.loginItemClient = .testValue
     $0.loginItemClient.isEnabled = { false }
     if CommandLine.arguments.contains("--no-settings") { $0.settingsIndexClient.scan = { [] } }
@@ -217,7 +228,7 @@ func benchPanel(_ model: LauncherModel, rounds: Int) {
 
 /// Sends real key events through the window and saves a picture after each step.
 @MainActor
-func snapshotPanel(_ model: LauncherModel, to directory: String) {
+func snapshotPanel(_ model: LauncherModel, to directory: String) async {
     model.show()
     pump(0.05)
     _ = NSApplication.shared
@@ -267,9 +278,18 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) {
     save("7-actions")
     press("H", code: 4, modifiers: [.command, .shift])
     save("8-hidden")
-    for query in ["night", "export", "find", "wi", "dock"] {
+    for query in ["night", "export", "find", "wi", "dock", "capture", "record", "dark", "desktop", "sleep"] {
         model.searchText = query
         save("6-\(query)")
+    }
+    for (scope, query) in [(Scope.emoji, "lol"), (.clipboard, "model")] {
+        model.open(scope)
+        while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(5)) }
+        save("9-\(scope)")
+        model.searchText = query
+        save("9-\(scope)-\(query)")
+        press("\u{1B}", code: 53)
+        save("9-\(scope)-escape")
     }
 }
 
@@ -329,6 +349,19 @@ for copy in 1...(1000 / max(1, scanned.count)) {
 }
 
 let real = await makeModel(scanned)
+if CommandLine.arguments.contains("--clipboard") {
+    let clips = (0..<5000).map { index in
+        AppEntry(
+            id: .init(rawValue: "clip:\(index)"), name: "Clip \(index)", bundleID: nil, url: URL(string: "clip:")!, version: nil,
+            snippet: .init(kind: .clipboard, text: "Clip \(index) " + String(repeating: "let value = Model(\(index)); ", count: 30))
+        )
+    }
+    let model = withDependencies { $0.snippetClient.clipboard = { clips } } operation: { LauncherModel() }
+    model.open(.clipboard)
+    while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(1)) }
+    benchSearch("5000 clips", model, rounds: 10)
+    exit(0)
+}
 if CommandLine.arguments.contains("--menus") {
     await checkMenuScanner()
     exit(0)
@@ -342,7 +375,7 @@ if let flag = CommandLine.arguments.firstIndex(of: "--query") {
     exit(0)
 }
 if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > flag + 1 {
-    snapshotPanel(real, to: CommandLine.arguments[flag + 1])
+    await snapshotPanel(real, to: CommandLine.arguments[flag + 1])
     exit(0)
 }
 if CommandLine.arguments.contains("--panel") {

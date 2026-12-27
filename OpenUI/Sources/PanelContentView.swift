@@ -56,7 +56,7 @@ public struct PanelContentView: View {
     private func handleArrow(_ direction: Int) -> KeyPress.Result {
         switch surface {
         case .collapsed:
-            model.moveSelection(by: direction)
+            model.moveSelection(rows: direction)
             return .handled
         case .aliases:
             moveAliasSelection(direction)
@@ -67,6 +67,7 @@ public struct PanelContentView: View {
     }
 
     private func handleAliasDelete() -> KeyPress.Result {
+        if surface == .collapsed, model.searchText.isEmpty, model.leaveScope() { return .handled }
         guard surface == .aliases, let idx = selectedAliasIndex, let app = model.selection else { return .ignored }
         let before = model.aliases(for: app)
         guard before.indices.contains(idx) else { return .ignored }
@@ -145,7 +146,9 @@ public struct PanelContentView: View {
     }
 
     private func openTitle(for app: AppEntry) -> LocalizedStringKey {
-        if app.menuItem != nil { return "Run Command" }
+        if app.command?.scope != nil { return "Open" }
+        if app.menuItem != nil || app.command != nil { return "Run Command" }
+        if app.snippet != nil { return "Paste" }
         return app.setting == nil ? "Open Application" : "Open in System Settings"
     }
 
@@ -173,20 +176,22 @@ public struct PanelContentView: View {
                         KeyChord("⌘", "R")
                     }
                 }
-                ActionRow("Aliases", systemImage: "character.cursor.ibeam", action: {
-                    setSurface(.aliases)
-                }) {
-                    HStack(spacing: 6) {
-                        let count = model.aliases(for: app).count
-                        if count > 0 {
-                            Text("\(count)")
-                                .foregroundStyle(.secondary)
+                if app.bundleID != nil {
+                    ActionRow("Aliases", systemImage: "character.cursor.ibeam", action: {
+                        setSurface(.aliases)
+                    }) {
+                        HStack(spacing: 6) {
+                            let count = model.aliases(for: app).count
+                            if count > 0 {
+                                Text("\(count)")
+                                    .foregroundStyle(.secondary)
+                            }
+                            KeyChord("⌘", "A")
                         }
-                        KeyChord("⌘", "A")
                     }
                 }
 
-                if app.menuItem == nil {
+                if app.menuItem == nil, app.bundleID != nil {
                     Divider()
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -386,7 +391,7 @@ public struct PanelContentView: View {
                 switch surface {
                 case .aliases: setSurface(.actions)
                 case .actions: setSurface(.collapsed)
-                case .collapsed: model.hide()
+                case .collapsed: if !model.leaveScope() { model.hide() }
                 }
             }
             .keyboardShortcut(.escape, modifiers: [])
@@ -395,7 +400,7 @@ public struct PanelContentView: View {
             Button("Actions") { setSurface(surface == .collapsed ? .actions : .collapsed) }
                 .keyboardShortcut("k", modifiers: .command)
             if surface != .collapsed {
-                Button("Aliases") { setSurface(.aliases) }
+                Button("Aliases") { if model.selection?.bundleID != nil { setSurface(.aliases) } }
                     .keyboardShortcut("a", modifiers: .command)
             }
             Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }

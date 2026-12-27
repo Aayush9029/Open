@@ -13,6 +13,8 @@ struct SearchIndex {
     enum Name {
         case app(FuzzyCandidate)
         case words(WordCandidate)
+        /// Lowercased text that matches anywhere, punctuation included, and stays in its own order.
+        case text([UInt8])
     }
 
     let entries: [Entry]
@@ -34,22 +36,30 @@ struct SearchIndex {
             .words(WordCandidate(name: app.name, setting: setting))
         } else if let menuItem = app.menuItem {
             .words(WordCandidate(name: app.name, menuItem: menuItem))
+        } else if let command = app.command {
+            .words(WordCandidate(name: app.name, command: command))
+        } else if let snippet = app.snippet {
+            snippet.kind == .emoji
+                ? .words(WordCandidate(emoji: app.name, keywords: snippet.keywords))
+                : .text(Array(snippet.text.lowercased().utf8))
         } else {
             .app(FuzzyCandidate(app.name))
         }
         return Entry(app: app, name: name, aliases: (app.bundleID.flatMap { aliases[$0] } ?? []).map(FuzzyCandidate.init))
     }
 
-    /// Only apps appear for an empty query; settings and menu items wait until something is typed.
+    /// Only apps appear for an empty query; settings, commands and menu items wait until something is
+    /// typed. Snippets are searched in a list of their own, which starts out complete.
     func scored(query rawQuery: String, frecency: [Double]) -> [Scored] {
         guard !rawQuery.isEmpty else {
-            return entries.indices.filter { entries[$0].app.isApp }.map { (entries[$0].app, frecency[$0], $0) }
+            return entries.indices.filter { entries[$0].app.isApp || entries[$0].app.snippet != nil }.map { (entries[$0].app, frecency[$0], $0) }
         }
         let query = FuzzyQuery(rawQuery)
         let words = WordCandidate.words(rawQuery)
+        let text = Array(rawQuery.trimmingCharacters(in: .whitespaces).lowercased().utf8)
         var scored: [Scored] = []
         for (index, entry) in entries.enumerated() {
-            guard let fuzzy = Self.bestScore(for: entry, query: query, words: words) else { continue }
+            guard let fuzzy = Self.bestScore(for: entry, query: query, words: words, text: text) else { continue }
             scored.append((entry.app, LauncherModel.rankedScore(fuzzy: fuzzy, frecency: frecency[index]), index))
         }
         return scored
@@ -57,10 +67,11 @@ struct SearchIndex {
 
     typealias Scored = (app: AppEntry, score: Double, order: Int)
 
-    private static func bestScore(for entry: Entry, query: FuzzyQuery, words: [UInt8]) -> Int? {
+    private static func bestScore(for entry: Entry, query: FuzzyQuery, words: [UInt8], text: [UInt8]) -> Int? {
         var best = switch entry.name {
         case let .app(name): name.score(query)
         case let .words(candidate): candidate.score(words)
+        case let .text(content): text.isEmpty || WordCandidate.find(text, in: content) != nil ? 1 : nil
         }
         for alias in entry.aliases {
             guard let score = alias.score(query) else { continue }
@@ -75,6 +86,7 @@ struct SearchIndex {
 struct SearchCache {
     struct Input: Equatable {
         var apps: IdentifiedArrayOf<AppEntry>
+        var commands: [AppEntry]
         var settings: [AppEntry]
         var menuItems: [AppEntry]
         var aliases: [String: [String]]
@@ -95,12 +107,13 @@ struct SearchCache {
         let newMinute = Int(now.timeIntervalSince1970 / 60)
         let old = input
         let aliasesChanged = old?.aliases != new.aliases
-        let baseChanged = aliasesChanged || old?.apps != new.apps || old?.settings != new.settings || old?.hidden != new.hidden
+        let baseChanged = aliasesChanged || old?.apps != new.apps
+            || old?.commands != new.commands || old?.settings != new.settings || old?.hidden != new.hidden
         let menuChanged = aliasesChanged || old?.menuItems != new.menuItems
         let statsChanged = old?.stats != new.stats || minute != newMinute
 
         if baseChanged {
-            base = SearchIndex(apps: new.apps, settings: new.settings, aliases: new.aliases, hidden: new.hidden)
+            base = SearchIndex(apps: new.apps, settings: new.commands + new.settings, aliases: new.aliases, hidden: new.hidden)
         }
         if menuChanged { menu = SearchIndex(menuItems: new.menuItems, aliases: new.aliases) }
         if baseChanged || statsChanged { baseFrecency = Self.frecency(base, stats: new.stats, now: now) }
@@ -124,7 +137,7 @@ struct SearchCache {
 
     private static func frecency(_ index: SearchIndex, stats: [String: LaunchStat], now: Date) -> [Double] {
         index.entries.map { entry in
-            guard let bundleID = entry.app.bundleID, let stat = stats[bundleID] else { return 0 }
+            guard let key = entry.app.statKey, let stat = stats[key] else { return 0 }
             return Frecency.score(stat: stat, now: now)
         }
     }

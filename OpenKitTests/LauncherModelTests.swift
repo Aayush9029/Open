@@ -150,6 +150,7 @@ struct LauncherModelTests {
         $0.settingsIndexClient.scan = { [
             setting("Displays"), setting("Sound"), setting("Desktop & Dock"),
             setting("Night Shift options", pane: "Displays", keywords: "warm, sunset"),
+            setting("Setting up printers", pane: "Printers"),
         ] }
     })
     func settingsMatchByWordAndRankBelowEqualApps() async {
@@ -166,6 +167,8 @@ struct LauncherModelTests {
         expectNoDifference(names("sunset"), ["Night Shift options"])
         expectNoDifference(names("so"), ["Soundly", "Sound"])
         expectNoDifference(names("dsp"), [])
+        model.$appIndex.withLock { $0 = [app("System Settings")] }
+        expectNoDifference(names("sett").first, "System Settings")
     }
 
     @Test func menuItemsMatchTheAppInUseAndRunThroughTheMenuClient() async {

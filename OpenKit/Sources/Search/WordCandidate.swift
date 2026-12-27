@@ -19,7 +19,8 @@ struct WordCandidate {
     static let sectionMinimumLength = 3
     /// An app wins against a pane that matches equally well.
     static let paneWeight = 0.95
-    static let sectionWeight = 0.7
+    /// Low enough that a setting starting with the query stays below an app with a matching word.
+    static let sectionWeight = 0.5
     /// Above settings, because the menu belongs to the app in use.
     static let menuItemWeight = 0.8
     static let keywordWeight = 0.5

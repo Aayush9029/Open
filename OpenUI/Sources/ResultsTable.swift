@@ -90,7 +90,7 @@ struct ResultsTable: NSViewRepresentable {
             NSAnimationContext.current.allowsImplicitAnimation = false
             if old.apps.count != new.apps.count { table.noteNumberOfRowsChanged() }
             configureVisibleRows()
-            if selectionChanged { scrollToSelection() }
+            if selectionChanged || old.query != new.query { scrollToSelection() }
             NSAnimationContext.endGrouping()
             if new.apps.isEmpty || emptyView != nil { updateEmptyView() }
         }

@@ -189,7 +189,7 @@ public struct PanelContentView: View {
                     setSurface(.collapsed)
                     model.hideFromSearch(app)
                 }) {
-                    EmptyView()
+                    KeyChord("⇧", "⌘", "H")
                 }
                 .padding(.bottom, 10)
             } else {
@@ -393,6 +393,12 @@ public struct PanelContentView: View {
             }
             Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }
                 .keyboardShortcut("r", modifiers: .command)
+            Button("Hide from Search") {
+                guard let selection = model.selection else { return }
+                setSurface(.collapsed)
+                model.hideFromSearch(selection)
+            }
+            .keyboardShortcut("h", modifiers: [.command, .shift])
             ForEach(0..<10, id: \.self) { digit in
                 Button("Launch \(digit)") { launchDigit(digit) }
                     .keyboardShortcut(KeyEquivalent(Character("\(digit)")), modifiers: .command)

@@ -214,13 +214,16 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) {
     window.orderBack(nil)
     pump(0.6)
 
-    func press(_ characters: String, code: UInt16 = 0) {
+    func press(_ characters: String, code: UInt16 = 0, modifiers: NSEvent.ModifierFlags = []) {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
-            window.sendEvent(NSEvent.keyEvent(
-                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: characters,
+            let event = NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil,
+                characters: modifiers.contains(.command) ? characters.lowercased() : characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
-            )!)
+            )!
+            if type == .keyDown, modifiers.contains(.command), window.performKeyEquivalent(with: event) { continue }
+            window.sendEvent(event)
         }
     }
     func save(_ name: String) {
@@ -242,6 +245,12 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) {
     for _ in 0..<4 { press("\u{7F}", code: 51) }
     for _ in 0..<15 { press("\u{F701}", code: 125) }
     save("5-scrolled")
+    model.searchText = "saf"
+    pump(0.1)
+    press("k", code: 40, modifiers: .command)
+    save("7-actions")
+    press("H", code: 4, modifiers: [.command, .shift])
+    save("8-hidden")
     for query in ["display", "night shift", "dark mode", "dock"] {
         model.searchText = query
         save("6-\(query)")

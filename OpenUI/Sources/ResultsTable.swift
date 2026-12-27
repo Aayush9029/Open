@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import OpenKit
 import SwiftUI
 
@@ -21,7 +22,7 @@ struct ResultsTable: NSViewRepresentable {
         proposal.replacingUnspecifiedDimensions()
     }
 
-    fileprivate struct Content: Equatable {
+    fileprivate struct Content {
         var apps: [AppEntry]
         var query: String
         var scope: Scope
@@ -30,6 +31,15 @@ struct ResultsTable: NSViewRepresentable {
         var aliases: [String: [String]]
         var showsShortcutHints: Bool
         var processSort: ProcessSort
+
+        static func sameApps(_ lhs: [AppEntry], _ rhs: [AppEntry]) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            if lhs.isEmpty { return true }
+            let sameBuf = lhs.withUnsafeBufferPointer { l in
+                rhs.withUnsafeBufferPointer { r in l.baseAddress == r.baseAddress }
+            }
+            return sameBuf || lhs == rhs
+        }
     }
 
     @MainActor
@@ -39,7 +49,9 @@ struct ResultsTable: NSViewRepresentable {
         private let model: LauncherModel
         private var content = Content(apps: [], query: "", scope: .root, isScopeLoaded: false, aliases: [:], showsShortcutHints: false, processSort: .cpu)
         private var selection: AppEntry.ID?
+        private var selectionIndex: Int?
         private var emptyView: NSView?
+        nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
         var showsShortcutHints = false {
             didSet { if showsShortcutHints != oldValue { scrollView.needsLayout = true } }
         }
@@ -70,38 +82,116 @@ struct ResultsTable: NSViewRepresentable {
             scrollView.hasVerticalScroller = false
             scrollView.automaticallyAdjustsContentInsets = false
             scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: PanelMetrics.edge, right: 0)
+
+            closeObserver = NotificationCenter.default.addObserver(
+                forName: LauncherModel.panelDidCloseNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    TextCache.shared.clear()
+                    self?.drainAfterClose()
+                }
+            }
+        }
+
+        deinit {
+            if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+        }
+
+        private func drainAfterClose() {
+            // Releasing the emoji grid's recycled views returns their subviews and layers on close.
+            if content.scope.columns > 1 {
+                table.reloadData()
+            }
         }
 
         private func sync() {
-            let new = Content(
-                apps: model.filteredApps,
-                query: model.searchText,
-                scope: model.scope,
-                isScopeLoaded: model.isScopeLoaded,
-                pendingConfirmation: model.pendingConfirmation,
-                aliases: model.appAliases,
-                showsShortcutHints: showsShortcutHints,
-                processSort: model.processSort
-            )
+            let newApps = model.filteredApps
+            let newQuery = model.searchText
+            let newScope = model.scope
+            let newScopeLoaded = model.isScopeLoaded
+            let newPending = model.pendingConfirmation
+            let newAliases = model.appAliases
+            let newHints = showsShortcutHints
+            let newSort = model.processSort
             let newSelection = model.selection?.id
+
             let old = content
+            let appsUnchanged = Content.sameApps(old.apps, newApps)
+            let contentChanged = !appsUnchanged
+                || old.query != newQuery
+                || old.scope != newScope
+                || old.isScopeLoaded != newScopeLoaded
+                || old.pendingConfirmation != newPending
+                || old.showsShortcutHints != newHints
+                || old.processSort != newSort
+                || old.aliases != newAliases
             let selectionChanged = selection != newSelection
-            guard old != new || selectionChanged else { return }
-            content = new
+            guard contentChanged || selectionChanged else { return }
+
+            let oldSelection = selection
+            let oldSelectionIndex = selectionIndex
+            content = Content(
+                apps: newApps, query: newQuery, scope: newScope, isScopeLoaded: newScopeLoaded,
+                pendingConfirmation: newPending, aliases: newAliases, showsShortcutHints: newHints, processSort: newSort
+            )
             selection = newSelection
+            selectionIndex = Self.findSelectionIndex(newSelection, in: newApps, hint: appsUnchanged ? oldSelectionIndex : nil)
+
             // Layout can run inside SwiftUI's animation group, which would animate the table's height.
             NSAnimationContext.beginGrouping()
             NSAnimationContext.current.duration = 0
             NSAnimationContext.current.allowsImplicitAnimation = false
-            if old.scope.columns != new.scope.columns {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+
+            if old.scope.columns != newScope.columns {
                 table.reloadData()
-            } else if old.apps.count != new.apps.count {
-                table.noteNumberOfRowsChanged()
+                configureVisibleRows()
+            } else if contentChanged {
+                if old.apps.count != newApps.count {
+                    table.noteNumberOfRowsChanged()
+                }
+                configureVisibleRows()
+            } else if selectionChanged {
+                configureSelectionChange(oldIndex: oldSelectionIndex, oldID: oldSelection, newIndex: selectionIndex)
             }
-            configureVisibleRows()
-            if selectionChanged || old.query != new.query { scrollToSelection() }
+            if selectionChanged || old.query != newQuery { scrollToSelection() }
+
+            CATransaction.commit()
             NSAnimationContext.endGrouping()
-            if new.apps.isEmpty || emptyView != nil { updateEmptyView() }
+            if newApps.isEmpty || emptyView != nil { updateEmptyView() }
+        }
+
+        private static func findSelectionIndex(_ id: AppEntry.ID?, in apps: [AppEntry], hint: Int?) -> Int? {
+            guard let id else { return nil }
+            if let hint {
+                for candidate in [hint, hint + 1, hint - 1] where apps.indices.contains(candidate) && apps[candidate].id == id {
+                    return candidate
+                }
+            }
+            return apps.firstIndex { $0.id == id }
+        }
+
+        private func configureSelectionChange(oldIndex: Int?, oldID: AppEntry.ID?, newIndex: Int?) {
+            let columns = content.scope.columns
+            if columns > 1, let header = table.view(atColumn: 0, row: 0, makeIfNecessary: false) {
+                configure(header, row: 0)
+            }
+            let oldRow = oldIndex.map { $0 / columns + 1 }
+            let newRow = newIndex.map { $0 / columns + 1 }
+            if let oldRow, oldRow < table.numberOfRows,
+               let view = table.view(atColumn: 0, row: oldRow, makeIfNecessary: false) {
+                configure(view, row: oldRow)
+            } else if oldID != nil {
+                configureVisibleRows()
+                return
+            }
+            if let newRow, newRow != oldRow, newRow < table.numberOfRows,
+               let view = table.view(atColumn: 0, row: newRow, makeIfNecessary: false) {
+                configure(view, row: newRow)
+            }
         }
 
         private func updateEmptyView() {
@@ -151,7 +241,7 @@ struct ResultsTable: NSViewRepresentable {
                 let index = row - 1
                 guard content.apps.indices.contains(index) else { return }
                 let app = content.apps[index]
-                view.content = .init(
+                view.apply(
                     app: app,
                     chips: chips(for: app),
                     shortcutHint: content.showsShortcutHints ? Self.digitHint(for: index) : nil,
@@ -171,9 +261,9 @@ struct ResultsTable: NSViewRepresentable {
 
         /// The matched alias leads so results never look arbitrary; up to three chips total.
         private func chips(for app: AppEntry) -> [String] {
-            guard let bundleID = app.bundleID, let aliases = content.aliases[bundleID] else { return [] }
+            guard let bundleID = app.bundleID, let aliases = content.aliases[bundleID], !aliases.isEmpty else { return [] }
             guard let matched = model.matchedAlias(for: app, query: content.query) else {
-                return Array(aliases.prefix(3))
+                return aliases.count <= 3 ? aliases : Array(aliases.prefix(3))
             }
             return Array(([matched] + aliases.filter { $0 != matched }).prefix(3))
         }
@@ -184,7 +274,7 @@ struct ResultsTable: NSViewRepresentable {
         }
 
         private func scrollToSelection() {
-            guard let index = content.apps.firstIndex(where: { $0.id == selection }) else { return }
+            guard let index = selectionIndex else { return }
             let clip = scrollView.contentView
             let row = table.rect(ofRow: index / content.scope.columns + 1)
             let limit = max(0, table.frame.height + scrollView.contentInsets.bottom - clip.bounds.height)
@@ -245,6 +335,8 @@ final class ResultsScrollView: NSScrollView {
         sync?()
         super.layout()
     }
+
+    override func invalidateIntrinsicContentSize() {}
 }
 
 private final class ResultsTableView: NSTableView {
@@ -342,11 +434,17 @@ private final class HeaderView: NSView {
 /// One row of the emoji grid, with a tile for each emoji.
 private final class EmojiRowView: NSView {
     private let cells: [EmojiCell]
+    private var normalColor: CGColor?
+    private var selectedColor: CGColor?
 
     init(columns: Int) {
         cells = (0..<columns).map { _ in EmojiCell() }
         super.init(frame: .zero)
-        cells.forEach(addSubview)
+        resolveColors()
+        for cell in cells {
+            cell.applyColors(normal: normalColor, selected: selectedColor)
+            addSubview(cell)
+        }
     }
 
     @available(*, unavailable)
@@ -355,19 +453,39 @@ private final class EmojiRowView: NSView {
     func show(_ items: ArraySlice<AppEntry>, selection: AppEntry.ID?) {
         for (offset, cell) in cells.enumerated() {
             let index = items.startIndex + offset
-            cell.item = items.indices.contains(index) ? items[index] : nil
-            cell.isSelected = cell.item != nil && cell.item?.id == selection
+            let item = items.indices.contains(index) ? items[index] : nil
+            cell.update(item: item, isSelected: item != nil && item?.id == selection, normal: normalColor, selected: selectedColor)
         }
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        resolveColors()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for cell in cells { cell.applyColors(normal: normalColor, selected: selectedColor) }
+        CATransaction.commit()
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return }
         super.setFrameSize(newSize)
         let row = bounds.insetBy(dx: PanelMetrics.edge, dy: 0)
         let spacing = PanelMetrics.gridSpacing
         let slot = (row.width + spacing) / CGFloat(cells.count)
         let height = row.height + PanelMetrics.rowSpacing - spacing
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         for (column, cell) in cells.enumerated() {
             cell.frame = NSRect(x: row.minX + slot * CGFloat(column), y: row.midY - height / 2, width: slot - spacing, height: height)
+        }
+        CATransaction.commit()
+    }
+
+    private func resolveColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            selectedColor = NSColor.controlAccentColor.cgColor
+            normalColor = NSColor.labelColor.withAlphaComponent(0.06).cgColor
         }
     }
 }
@@ -375,24 +493,8 @@ private final class EmojiRowView: NSView {
 private final class EmojiCell: NSView {
     private static let iconSize = 38
     private let icon = CALayer()
-
-    var item: AppEntry? {
-        didSet {
-            guard item != oldValue else { return }
-            withoutActions { icon.contents = item.flatMap { IconCache.shared.icon(for: $0.iconURL, points: Self.iconSize) } }
-            isHidden = item == nil
-            toolTip = item?.name
-            setAccessibilityLabel(item?.name)
-        }
-    }
-
-    var isSelected = false {
-        didSet {
-            guard isSelected != oldValue else { return }
-            withoutActions(updateColors)
-            setAccessibilitySelected(isSelected)
-        }
-    }
+    private var item: AppEntry?
+    private var isSelected = false
 
     init() {
         super.init(frame: .zero)
@@ -402,21 +504,46 @@ private final class EmojiCell: NSView {
         isHidden = true
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        updateColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        let side = CGFloat(Self.iconSize)
-        withoutActions { icon.frame = NSRect(x: (newSize.width - side) / 2, y: (newSize.height - side) / 2, width: side, height: side) }
+    func update(item newItem: AppEntry?, isSelected newSelected: Bool, normal: CGColor?, selected: CGColor?) {
+        if item?.id != newItem?.id {
+            item = newItem
+            if let newItem {
+                if let text = newItem.snippet?.text {
+                    icon.contents = IconCache.shared.emoji(text, points: Self.iconSize)
+                } else {
+                    icon.contents = IconCache.shared.icon(for: newItem.iconURL, points: Self.iconSize)
+                }
+                if isHidden { isHidden = false }
+                toolTip = newItem.name
+                setAccessibilityLabel(newItem.name)
+            } else {
+                icon.contents = nil
+                if !isHidden { isHidden = true }
+                toolTip = nil
+                setAccessibilityLabel(nil)
+            }
+        }
+        if isSelected != newSelected {
+            isSelected = newSelected
+            layer?.backgroundColor = newSelected ? selected : normal
+            setAccessibilitySelected(newSelected)
+        }
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        withoutActions(updateColors)
+    func applyColors(normal: CGColor?, selected: CGColor?) {
+        layer?.backgroundColor = isSelected ? selected : normal
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return }
+        super.setFrameSize(newSize)
+        let side = CGFloat(Self.iconSize)
+        icon.frame = NSRect(x: (newSize.width - side) / 2, y: (newSize.height - side) / 2, width: side, height: side)
     }
 
     override func mouseDown(with event: NSEvent) {}
@@ -431,60 +558,53 @@ private final class EmojiCell: NSView {
         coordinator.open(item)
         return true
     }
-
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (isSelected ? NSColor.controlAccentColor : .labelColor.withAlphaComponent(0.06)).cgColor
-        }
-    }
-
-    private func withoutActions(_ body: () -> Void) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        body()
-        CATransaction.commit()
-    }
 }
 
 private final class ResultRowView: NSView {
-    struct Content: Equatable {
-        let app: AppEntry
-        let chips: [String]
-        let shortcutHint: String?
-        let isSelected: Bool
-        let prompt: String?
-    }
-
-    private static let nameFont = NSFont.systemFont(ofSize: 15)
-    private static let noteFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-    private static let detailFont = NSFont.systemFont(ofSize: 13)
-    private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
-    private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let chipPadding = NSSize(width: 8, height: 3)
+    private static let hintPadding = NSSize(width: 9, height: 4)
 
     private let highlight = CALayer()
     private let icon = CALayer()
-    private let name = TextLayer()
-    private let detail = TextLayer()
+    private let nameLayer = CALayer()
+    private let detailLayer = CALayer()
     private let sourceIcon = CALayer()
-    private let note = TextLayer()
-    private let cpu = TextLayer()
-    private let memory = TextLayer()
-    private var chips: [TextLayer] = []
-    private var hint: TextLayer?
+    private let noteLayer = CALayer()
+    private let cpuLayer = CALayer()
+    private let memoryLayer = CALayer()
+    private var chipLayers: [CALayer] = []
+    private var hintLayer: CALayer?
 
-    var content: Content? {
-        didSet {
-            guard content != oldValue, let content else { return }
-            withoutActions { apply(content, old: oldValue) }
-        }
-    }
+    private var app: AppEntry?
+    private var chips: [String] = []
+    private var shortcutHint: String?
+    private var isSelected = false
+    private var prompt: String?
+
+    private var nameString: String?
+    private var detailString: String?
+    private var noteString: String?
+    private var cpuString: String?
+    private var memoryString: String?
+    private var hasSourceIcon = false
+
+    private var nameLine: TextLine?
+    private var detailLine: TextLine?
+    private var noteLine: TextLine?
+    private var cpuLine: TextLine?
+    private var memoryLine: TextLine?
+    private var chipLines: [TextLine] = []
+    private var hintLine: TextLine?
+    private var currentScale: CGFloat = 2
+    private var palette: RowPalette?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         highlight.cornerRadius = PanelMetrics.highlightRadius
         highlight.isHidden = true
-        [highlight, icon, name, detail, sourceIcon, note, cpu, memory].forEach { layer?.addSublayer($0) }
+        for sub in [detailLayer, sourceIcon, noteLayer, cpuLayer, memoryLayer] { sub.isHidden = true }
+        [highlight, icon, nameLayer, detailLayer, sourceIcon, noteLayer, cpuLayer, memoryLayer].forEach { layer?.addSublayer($0) }
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -499,23 +619,33 @@ private final class ResultRowView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         guard newSize != frame.size else { return }
         super.setFrameSize(newSize)
-        withoutActions(layoutLayers)
+        withoutActions {
+            layoutLayers()
+            renderTexts()
+        }
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        withoutActions(layoutLayers)
+        let scale = window?.backingScaleFactor ?? 2
+        guard scale != currentScale else { return }
+        currentScale = scale
+        withoutActions { renderTexts() }
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        withoutActions(updateColors)
+        palette = nil
+        withoutActions {
+            applyHighlightAndBadgeColors()
+            renderTexts()
+        }
     }
 
     override func accessibilityPerformPress() -> Bool {
         guard let table = enclosingScrollView?.documentView as? NSTableView,
               let coordinator = table.delegate as? ResultsTable.Coordinator,
-              let app = content?.app else { return false }
+              let app else { return false }
         coordinator.open(app)
         return true
     }
@@ -527,72 +657,136 @@ private final class ResultRowView: NSView {
         CATransaction.commit()
     }
 
-    private func apply(_ content: Content, old: Content?) {
-        if content.isSelected != old?.isSelected {
-            highlight.isHidden = !content.isSelected
-            setAccessibilitySelected(content.isSelected)
-            updateColors()
+    func apply(app newApp: AppEntry, chips newChips: [String], shortcutHint newHint: String?, isSelected newSelected: Bool, prompt newPrompt: String?) {
+        let sameApp = if let oldApp = app {
+            oldApp.id == newApp.id
+                && (oldApp.item == nil && newApp.item == nil || oldApp.item == newApp.item)
+                && (oldApp.snippet == nil && newApp.snippet == nil || oldApp.snippet == newApp.snippet)
+                && oldApp.name == newApp.name
+        } else {
+            false
         }
+        let selectionChanged = isSelected != newSelected
+        let promptChanged = prompt != newPrompt
+        let chipsChanged = chips != newChips
+        let hintChanged = shortcutHint != newHint
+        guard !sameApp || selectionChanged || promptChanged || chipsChanged || hintChanged else { return }
+
+        app = newApp
+        prompt = newPrompt
+
+        if selectionChanged {
+            isSelected = newSelected
+            highlight.isHidden = !newSelected
+            setAccessibilitySelected(newSelected)
+        }
+
         var needsLayout = false
-        if content.app != old?.app {
-            icon.contents = IconCache.shared.icon(for: content.app.iconURL, points: Int(PanelMetrics.iconSize))
+        var needsRender = selectionChanged
+
+        if !sameApp {
+            icon.contents = IconCache.shared.icon(for: newApp.iconURL, points: Int(PanelMetrics.iconSize))
         }
-        if content.app != old?.app || content.prompt != old?.prompt {
-            name.text = TextLine(content.app.name, font: Self.nameFont)
-            detail.text = (content.prompt ?? content.app.subtitle).map { TextLine($0, font: Self.detailFont) }
-            let process = content.app.item?.process
-            cpu.text = process.map { TextLine($0.cpuText, font: Self.noteFont) }
-            memory.text = process.map { TextLine($0.memoryText, font: Self.noteFont) }
-            note.text = content.app.snippet?.note.map { TextLine($0, font: Self.noteFont) }
-            sourceIcon.contents = content.app.source.flatMap { IconCache.shared.icon(for: $0.iconURL, points: 16) }
+
+        if !sameApp || promptChanged {
+            let cache = TextCache.shared
+            nameString = newApp.name
+            nameLine = cache.line(newApp.name, style: .name)
+
+            let sub = newPrompt ?? newApp.subtitle
+            detailString = sub
+            detailLine = sub.map { cache.line($0, style: .detail) }
+
+            let process = newApp.item?.process
+            cpuString = process?.cpuText
+            cpuLine = cpuString.map { cache.line($0, style: .note) }
+            memoryString = process?.memoryText
+            memoryLine = memoryString.map { cache.line($0, style: .note) }
+
+            let n = newApp.snippet?.note
+            noteString = n
+            noteLine = n.map { cache.line($0, style: .note) }
+
+            if let source = newApp.source {
+                sourceIcon.contents = IconCache.shared.icon(for: source.iconURL, points: 16)
+                hasSourceIcon = true
+            } else if hasSourceIcon {
+                sourceIcon.contents = nil
+                hasSourceIcon = false
+            }
+
             setAccessibilityLabel([
-                content.app.name, content.prompt ?? content.app.subtitle, process.map { "CPU \($0.cpuText)" },
-                process.map { "Memory \($0.memoryText)" }, content.app.snippet?.note, content.app.source?.name,
+                newApp.name, sub, cpuString.map { "CPU \($0)" },
+                memoryString.map { "Memory \($0)" }, n, newApp.source?.name,
             ].compactMap(\.self).joined(separator: ", "))
+
             needsLayout = true
+            needsRender = true
         }
-        if content.chips != old?.chips ?? [] {
-            chips.forEach { $0.removeFromSuperlayer() }
-            chips = content.chips.map { badge($0, font: Self.chipFont, fill: 0.1, padding: NSSize(width: 8, height: 3)) }
-            needsLayout = true
-        }
-        if content.shortcutHint != old?.shortcutHint {
-            hint?.removeFromSuperlayer()
-            hint = content.shortcutHint.map {
-                badge("⌘ \($0)", font: Self.hintFont, fill: 0.16, padding: NSSize(width: 9, height: 4))
+
+        if chipsChanged {
+            chips = newChips
+            let cache = TextCache.shared
+            chipLines = newChips.map { cache.line($0, style: .chip) }
+            while chipLayers.count < newChips.count {
+                let chip = CALayer()
+                layer?.addSublayer(chip)
+                chipLayers.append(chip)
             }
-            hint?.cornerRadius = 6
+            for i in 0..<chipLayers.count {
+                let hidden = i >= newChips.count
+                if chipLayers[i].isHidden != hidden { chipLayers[i].isHidden = hidden }
+                if !hidden {
+                    chipLayers[i].cornerRadius = chipLines[i].fittingSize(padding: Self.chipPadding).height / 2
+                }
+            }
             needsLayout = true
+            needsRender = true
         }
-        if needsLayout {
-            updateColors()
-            layoutLayers()
+
+        if hintChanged {
+            shortcutHint = newHint
+            if let newHint {
+                let text = "⌘ \(newHint)"
+                hintLine = TextCache.shared.line(text, style: .hint)
+                if hintLayer == nil {
+                    let h = CALayer()
+                    h.cornerRadius = 6
+                    layer?.addSublayer(h)
+                    hintLayer = h
+                }
+                hintLayer?.isHidden = false
+            } else {
+                hintLine = nil
+                hintLayer?.isHidden = true
+            }
+            needsLayout = true
+            needsRender = true
+        }
+
+        if needsLayout { layoutLayers() }
+        if needsRender {
+            applyHighlightAndBadgeColors()
+            renderTexts()
         }
     }
 
-    private func badge(_ text: String, font: NSFont, fill: CGFloat, padding: NSSize) -> TextLayer {
-        let badge = TextLayer()
-        badge.text = TextLine(text, font: font)
-        badge.padding = padding
-        badge.fill = fill
-        badge.cornerRadius = badge.fittingSize.height / 2
-        layer?.addSublayer(badge)
-        return badge
+    private func resolvedPalette() -> RowPalette {
+        if let palette, palette.generation == TextCache.shared.colorGeneration { return palette }
+        let p = TextCache.shared.palette(for: effectiveAppearance)
+        palette = p
+        return p
     }
 
-    private func updateColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let isSelected = content?.isSelected == true
-            let primary: NSColor = isSelected ? .alternateSelectedControlTextColor : .labelColor
-            // The secondary label color fades into the glass over a dark wallpaper.
-            let secondary = isSelected ? primary : NSColor.labelColor.withAlphaComponent(0.65)
-            highlight.backgroundColor = NSColor.controlAccentColor.cgColor
-            name.color = primary.cgColor
-            hint?.color = primary.cgColor
-            for text in [detail, note, cpu, memory] + chips { text.color = secondary.cgColor }
-            for badge in chips + [hint].compactMap(\.self) {
-                badge.backgroundColor = primary.withAlphaComponent(badge.fill).cgColor
-            }
+    private func applyHighlightAndBadgeColors() {
+        let p = resolvedPalette()
+        highlight.backgroundColor = p.highlight
+        let chipBg = isSelected ? p.chipBgSelected : p.chipBgNormal
+        for i in 0..<chips.count {
+            chipLayers[i].backgroundColor = chipBg
+        }
+        if let hintLayer, !hintLayer.isHidden {
+            hintLayer.backgroundColor = isSelected ? p.hintBgSelected : p.hintBgNormal
         }
     }
 
@@ -604,116 +798,375 @@ private final class ResultRowView: NSView {
 
         let edge = bounds.maxX - PanelMetrics.content
         var trailing = edge
-        // The ⌘-digit badge takes the same place while it shows.
-        for layer in [sourceIcon, note, cpu, memory] { layer.isHidden = hint != nil }
-        if let hint {
-            place(hint, trailing: edge)
-            trailing = hint.frame.minX - 8
+        let hasHint = hintLine != nil
+
+        if hasHint, let hintLayer, let hintLine {
+            let size = hintLine.fittingSize(padding: Self.hintPadding)
+            hintLayer.frame = NSRect(x: edge - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            trailing = hintLayer.frame.minX - 8
+            if !sourceIcon.isHidden { sourceIcon.isHidden = true }
+            if !noteLayer.isHidden { noteLayer.isHidden = true }
+            if !cpuLayer.isHidden { cpuLayer.isHidden = true }
+            if !memoryLayer.isHidden { memoryLayer.isHidden = true }
         } else {
-            if memory.text != nil {
-                place(memory, trailing: edge)
-                place(cpu, trailing: edge - ProcessColumns.memoryWidth)
+            if let memoryLine, let cpuLine {
+                let memSize = memoryLine.fittingSize(padding: .zero)
+                memoryLayer.frame = NSRect(x: edge - memSize.width, y: bounds.midY - memSize.height / 2, width: memSize.width, height: memSize.height)
+                let cpuSize = cpuLine.fittingSize(padding: .zero)
+                cpuLayer.frame = NSRect(x: edge - ProcessColumns.memoryWidth - cpuSize.width, y: bounds.midY - cpuSize.height / 2, width: cpuSize.width, height: cpuSize.height)
+                if memoryLayer.isHidden { memoryLayer.isHidden = false }
+                if cpuLayer.isHidden { cpuLayer.isHidden = false }
                 trailing = edge - ProcessColumns.memoryWidth - ProcessColumns.cpuWidth
+            } else {
+                if !memoryLayer.isHidden { memoryLayer.isHidden = true }
+                if !cpuLayer.isHidden { cpuLayer.isHidden = true }
             }
-            if sourceIcon.contents != nil {
+
+            if hasSourceIcon {
                 sourceIcon.frame = NSRect(x: trailing - 16, y: row.midY - 8, width: 16, height: 16)
+                if sourceIcon.isHidden { sourceIcon.isHidden = false }
                 trailing -= 24
+            } else if !sourceIcon.isHidden {
+                sourceIcon.isHidden = true
             }
-            if note.text != nil {
-                place(note, trailing: trailing)
-                trailing = note.frame.minX - 8
+
+            if let noteLine {
+                let nSize = noteLine.fittingSize(padding: .zero)
+                noteLayer.frame = NSRect(x: trailing - nSize.width, y: bounds.midY - nSize.height / 2, width: nSize.width, height: nSize.height)
+                if noteLayer.isHidden { noteLayer.isHidden = false }
+                trailing = noteLayer.frame.minX - 8
+            } else if !noteLayer.isHidden {
+                noteLayer.isHidden = true
             }
         }
-        for chip in chips.reversed() {
-            place(chip, trailing: trailing)
-            trailing = chip.frame.minX - 4
+
+        for i in stride(from: chips.count - 1, through: 0, by: -1) {
+            let size = chipLines[i].fittingSize(padding: Self.chipPadding)
+            chipLayers[i].frame = NSRect(x: trailing - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            trailing = chipLayers[i].frame.minX - 4
         }
-        let size = name.fittingSize
+
         let x = PanelMetrics.text
-        name.frame = NSRect(x: x, y: row.midY - size.height / 2, width: min(size.width, max(0, trailing - 8 - x)), height: size.height)
-        let detailSize = detail.fittingSize
-        let detailX = name.frame.maxX + 8
-        detail.frame = NSRect(
-            x: detailX, y: row.midY - detailSize.height / 2,
-            width: min(detailSize.width, max(0, trailing - 8 - detailX)), height: detailSize.height
-        )
+        if let nameLine {
+            let size = nameLine.fittingSize(padding: .zero)
+            nameLayer.frame = NSRect(x: x, y: row.midY - size.height / 2, width: min(size.width, max(0, trailing - 8 - x)), height: size.height)
+            if nameLayer.isHidden { nameLayer.isHidden = false }
+        } else if !nameLayer.isHidden {
+            nameLayer.isHidden = true
+        }
 
-        let scale = window?.backingScaleFactor ?? 2
-        for layer in [name, detail, note, cpu, memory, hint].compactMap(\.self) + chips { layer.contentsScale = scale }
+        if let detailLine {
+            let detailSize = detailLine.fittingSize(padding: .zero)
+            let detailX = nameLayer.frame.maxX + 8
+            let avail = max(0, trailing - 8 - detailX)
+            detailLayer.frame = NSRect(x: detailX, y: row.midY - detailSize.height / 2, width: min(detailSize.width, avail), height: detailSize.height)
+            let hide = avail <= 0
+            if detailLayer.isHidden != hide { detailLayer.isHidden = hide }
+        } else if !detailLayer.isHidden {
+            detailLayer.isHidden = true
+        }
     }
 
-    private func place(_ badge: TextLayer, trailing: CGFloat) {
-        let size = badge.fittingSize
-        badge.frame = NSRect(x: trailing - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+    private func renderTexts() {
+        let p = resolvedPalette()
+        let scale = window?.backingScaleFactor ?? currentScale
+        currentScale = scale
+        let cache = TextCache.shared
+
+        let primary = isSelected ? p.primarySelected : p.primaryNormal
+        let secondary = isSelected ? p.secondarySelected : p.secondaryNormal
+
+        if let nameString, let nameLine, !nameLayer.isHidden {
+            nameLayer.contentsScale = scale
+            nameLayer.contents = cache.image(
+                text: nameString, line: nameLine, style: .name, color: primary,
+                width: nameLayer.bounds.width, padding: .zero, scale: scale
+            )
+        }
+        if let detailString, let detailLine, !detailLayer.isHidden {
+            detailLayer.contentsScale = scale
+            detailLayer.contents = cache.image(
+                text: detailString, line: detailLine, style: .detail, color: secondary,
+                width: detailLayer.bounds.width, padding: .zero, scale: scale
+            )
+        }
+        if let noteString, let noteLine, !noteLayer.isHidden {
+            noteLayer.contentsScale = scale
+            noteLayer.contents = cache.image(
+                text: noteString, line: noteLine, style: .note, color: secondary,
+                width: noteLayer.bounds.width, padding: .zero, scale: scale
+            )
+        }
+        if let cpuString, let cpuLine, !cpuLayer.isHidden {
+            cpuLayer.contentsScale = scale
+            cpuLayer.contents = cache.image(
+                text: cpuString, line: cpuLine, style: .note, color: secondary,
+                width: cpuLayer.bounds.width, padding: .zero, scale: scale
+            )
+        }
+        if let memoryString, let memoryLine, !memoryLayer.isHidden {
+            memoryLayer.contentsScale = scale
+            memoryLayer.contents = cache.image(
+                text: memoryString, line: memoryLine, style: .note, color: secondary,
+                width: memoryLayer.bounds.width, padding: .zero, scale: scale
+            )
+        }
+        for i in 0..<chips.count {
+            let layer = chipLayers[i]
+            layer.contentsScale = scale
+            layer.contents = cache.image(
+                text: chips[i], line: chipLines[i], style: .chip, color: secondary,
+                width: layer.bounds.width, padding: Self.chipPadding, scale: scale
+            )
+        }
+        if let shortcutHint, let hintLine, let hintLayer, !hintLayer.isHidden {
+            hintLayer.contentsScale = scale
+            hintLayer.contents = cache.image(
+                text: "⌘ \(shortcutHint)", line: hintLine, style: .hint, color: primary,
+                width: hintLayer.bounds.width, padding: Self.hintPadding, scale: scale
+            )
+        }
     }
 }
 
-/// A layer exactly as large as its text, so changing a name redraws and uploads very few pixels.
-private final class TextLayer: CALayer {
-    var text: TextLine? { didSet { setNeedsDisplay() } }
-    var padding = NSSize.zero
-    /// Opacity of the background of a badge.
-    var fill: CGFloat = 0
-    var color: CGColor? { didSet { if color != oldValue { setNeedsDisplay() } } }
+@MainActor
+private enum TextStyle: UInt8, Hashable {
+    case name, detail, note, chip, hint
 
-    var fittingSize: NSSize {
-        guard let text else { return .zero }
-        return NSSize(
-            width: ceil(text.width) + padding.width * 2,
-            height: ceil(text.ascent + text.descent) + padding.height * 2
+    var font: NSFont {
+        switch self {
+        case .name: Self.nameFont
+        case .detail: Self.detailFont
+        case .note: Self.noteFont
+        case .chip: Self.chipFont
+        case .hint: Self.hintFont
+        }
+    }
+
+    var attributes: [NSAttributedString.Key: Any] {
+        switch self {
+        case .name: Self.nameAttrs
+        case .detail: Self.detailAttrs
+        case .note: Self.noteAttrs
+        case .chip: Self.chipAttrs
+        case .hint: Self.hintAttrs
+        }
+    }
+
+    private static let nameFont = NSFont.systemFont(ofSize: 15)
+    private static let detailFont = NSFont.systemFont(ofSize: 13)
+    private static let noteFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+    private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    private static let colorKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
+    private static let nameAttrs: [NSAttributedString.Key: Any] = [.font: nameFont, colorKey: true]
+    private static let detailAttrs: [NSAttributedString.Key: Any] = [.font: detailFont, colorKey: true]
+    private static let noteAttrs: [NSAttributedString.Key: Any] = [.font: noteFont, colorKey: true]
+    private static let chipAttrs: [NSAttributedString.Key: Any] = [.font: chipFont, colorKey: true]
+    private static let hintAttrs: [NSAttributedString.Key: Any] = [.font: hintFont, colorKey: true]
+}
+
+private struct ResolvedColor {
+    let cgColor: CGColor
+    let key: UInt32
+}
+
+private struct RowPalette {
+    let generation: Int
+    let highlight: CGColor
+    let primarySelected: ResolvedColor
+    let primaryNormal: ResolvedColor
+    let secondarySelected: ResolvedColor
+    let secondaryNormal: ResolvedColor
+    let chipBgSelected: CGColor
+    let chipBgNormal: CGColor
+    let hintBgSelected: CGColor
+    let hintBgNormal: CGColor
+}
+
+/// Caches typeset lines and pre-rendered text bitmaps so keystrokes and arrow keys reuse pixels
+/// instead of running CoreText and CoreAnimation display passes on every row.
+@MainActor
+private final class TextCache {
+    static let shared = TextCache()
+
+    private struct LineKey: Hashable {
+        let text: String
+        let style: TextStyle
+    }
+
+    private struct BitmapKey: Hashable {
+        let text: String
+        let style: TextStyle
+        let colorKey: UInt32
+        let truncatedWidth: Int
+        let scale: Int
+    }
+
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    private static let ellipsis: CTLine = CTLineCreateWithAttributedString(
+        NSAttributedString(string: "…", attributes: TextStyle.name.attributes)
+    )
+
+    private var lines: [LineKey: TextLine] = [:]
+    private var bitmaps: [BitmapKey: (image: CGImage, bytes: Int)] = [:]
+    private var previousBitmaps: [BitmapKey: (image: CGImage, bytes: Int)] = [:]
+    private var bitmapBytes = 0
+    private var palettes: [NSAppearance.Name: RowPalette] = [:]
+    private(set) var colorGeneration = 0
+
+    /// Two-generation cache keeps hot bitmaps across typing rounds while bounding scroll footprint.
+    private static let generationByteLimit = 2_000_000
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: NSColor.systemColorsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.palettes.removeAll()
+                self?.bitmaps.removeAll()
+                self?.previousBitmaps.removeAll()
+                self?.bitmapBytes = 0
+                self?.colorGeneration &+= 1
+            }
+        }
+    }
+
+    func clear() {
+        lines.removeAll()
+        bitmaps.removeAll()
+        previousBitmaps.removeAll()
+        bitmapBytes = 0
+    }
+
+    func palette(for appearance: NSAppearance) -> RowPalette {
+        if let cached = palettes[appearance.name] { return cached }
+        var resolved: RowPalette!
+        appearance.performAsCurrentDrawingAppearance {
+            let selectedPrimary = NSColor.alternateSelectedControlTextColor
+            let normalPrimary = NSColor.labelColor
+            let normalSecondary = NSColor.labelColor.withAlphaComponent(0.65)
+            resolved = RowPalette(
+                generation: colorGeneration,
+                highlight: NSColor.controlAccentColor.cgColor,
+                primarySelected: Self.resolve(selectedPrimary),
+                primaryNormal: Self.resolve(normalPrimary),
+                secondarySelected: Self.resolve(selectedPrimary),
+                secondaryNormal: Self.resolve(normalSecondary),
+                chipBgSelected: selectedPrimary.withAlphaComponent(0.1).cgColor,
+                chipBgNormal: normalPrimary.withAlphaComponent(0.1).cgColor,
+                hintBgSelected: selectedPrimary.withAlphaComponent(0.16).cgColor,
+                hintBgNormal: normalPrimary.withAlphaComponent(0.16).cgColor
+            )
+        }
+        palettes[appearance.name] = resolved
+        return resolved
+    }
+
+    func line(_ text: String, style: TextStyle) -> TextLine {
+        let key = LineKey(text: text, style: style)
+        if let cached = lines[key] { return cached }
+        if lines.count >= 600 { lines.removeAll(keepingCapacity: true) }
+        let built = TextLine(text, style: style)
+        lines[key] = built
+        return built
+    }
+
+    func image(
+        text: String,
+        line: TextLine,
+        style: TextStyle,
+        color: ResolvedColor,
+        width: CGFloat,
+        padding: NSSize,
+        scale: CGFloat
+    ) -> CGImage? {
+        let contentMax = width - padding.width * 2
+        guard width > 0, contentMax > 0 else { return nil }
+        let isTruncated = line.width > contentMax
+        let key = BitmapKey(
+            text: text,
+            style: style,
+            colorKey: color.key,
+            truncatedWidth: isTruncated ? Int(floor(contentMax)) : 0,
+            scale: Int(scale)
         )
+        if let cached = bitmaps[key] { return cached.image }
+        if let prev = previousBitmaps.removeValue(forKey: key) {
+            storeBitmap(prev.image, bytes: prev.bytes, for: key)
+            return prev.image
+        }
+
+        let size = line.fittingSize(padding: padding)
+        let drawWidth = min(size.width, width)
+        let pxW = max(1, Int(ceil(drawWidth * scale)))
+        let pxH = max(1, Int(ceil(size.height * scale)))
+        let bytes = pxW * pxH * 4
+        guard let context = CGContext(
+            data: nil, width: pxW, height: pxH, bitsPerComponent: 8,
+            bytesPerRow: pxW * 4, space: Self.colorSpace, bitmapInfo: Self.bitmapInfo
+        ) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        context.setFillColor(color.cgColor)
+        context.textPosition = CGPoint(x: padding.width, y: padding.height + ceil(line.descent))
+        if isTruncated {
+            if let truncated = CTLineCreateTruncatedLine(line.line, Double(contentMax), .end, Self.ellipsis) {
+                CTLineDraw(truncated, context)
+            }
+        } else {
+            CTLineDraw(line.line, context)
+        }
+        guard let image = context.makeImage() else { return nil }
+        storeBitmap(image, bytes: bytes, for: key)
+        return image
     }
 
-    override init() {
-        super.init()
-        contentsFormat = .RGBA8Uint
-        needsDisplayOnBoundsChange = true
+    private func storeBitmap(_ image: CGImage, bytes: Int, for key: BitmapKey) {
+        if bitmapBytes + bytes > Self.generationByteLimit {
+            previousBitmaps = bitmaps
+            bitmaps.removeAll(keepingCapacity: true)
+            bitmapBytes = 0
+        }
+        bitmaps[key] = (image, bytes)
+        bitmapBytes += bytes
     }
 
-    override init(layer: Any) { super.init(layer: layer) }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(in context: CGContext) {
-        guard let text, let color else { return }
-        context.setFillColor(color)
-        context.textPosition = CGPoint(x: padding.width, y: padding.height + ceil(text.descent))
-        text.draw(maxWidth: bounds.width - padding.width * 2, in: context)
+    private static func resolve(_ color: NSColor) -> ResolvedColor {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let r = UInt32(max(0, min(255, Int(round(srgb.redComponent * 255)))))
+        let g = UInt32(max(0, min(255, Int(round(srgb.greenComponent * 255)))))
+        let b = UInt32(max(0, min(255, Int(round(srgb.blueComponent * 255)))))
+        let a = UInt32(max(0, min(255, Int(round(srgb.alphaComponent * 255)))))
+        return ResolvedColor(cgColor: color.cgColor, key: (r << 24) | (g << 16) | (b << 8) | a)
     }
 }
 
-/// A typeset line kept between draws. Takes its color from the context so appearance changes apply.
+/// A typeset line kept between draws.
+@MainActor
 private struct TextLine {
     let line: CTLine
     let width: CGFloat
     let ascent: CGFloat
     let descent: CGFloat
 
-    static func attributes(_ font: NSFont) -> [NSAttributedString.Key: Any] {
-        [.font: font, NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true]
-    }
-
-    init(_ string: NSAttributedString) {
+    init(_ text: String, style: TextStyle) {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
-        line = CTLineCreateWithAttributedString(string)
+        line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: style.attributes))
         width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
         self.ascent = ascent
         self.descent = descent
     }
 
-    init(_ text: String, font: NSFont) {
-        self.init(NSAttributedString(string: text, attributes: Self.attributes(font)))
-    }
-
-    func draw(maxWidth: CGFloat, in context: CGContext) {
-        guard width > maxWidth else { return CTLineDraw(line, context) }
-        let ellipsis = CTLineCreateWithAttributedString(
-            NSAttributedString(string: "…", attributes: Self.attributes(.systemFont(ofSize: 15)))
+    func fittingSize(padding: NSSize) -> NSSize {
+        NSSize(
+            width: ceil(width) + padding.width * 2,
+            height: ceil(ascent + descent) + padding.height * 2
         )
-        guard let truncated = CTLineCreateTruncatedLine(line, Double(maxWidth), .end, ellipsis) else { return }
-        CTLineDraw(truncated, context)
     }
 }
 

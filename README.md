@@ -16,6 +16,10 @@
 I make Raycast extensions with **143,000+ installs**. But I got super frustrated with how slow and bloated Raycast had become. So I looked at the commands I use most, rebuilt them as one native app, and kept hill climbing until it felt instant. Now I control all of it.
 
 <p align="center">
+  <img src=".github/numbers.svg" alt="Open and Raycast compared: finding results 0.009 ms and 9 ms, memory 51 MB and 271 MB, app size 13 MB and 282 MB. Also a chart of the Raycast commands I ran most.">
+</p>
+
+<p align="center">
   <img src=".github/features.jpg" alt="Emoji grid, clipboard history, image conversion and system commands in Open">
 </p>
 

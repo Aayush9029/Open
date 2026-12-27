@@ -11,7 +11,7 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 | Resolve packages | `tuist install` |
 | Generate the workspace | `tuist generate --no-open` |
 | Build | `xcodebuild build -workspace Open.xcworkspace -scheme Open -destination 'platform=macOS'` |
-| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only), `--snapshot <dir>` (pictures) `--query <text>…` (top results), `--clipboard` (search over 5,000 clips) or `--menus` (menu scanner on its own menus; needs Accessibility access) |
+| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only), `--snapshot <dir>` (pictures) `--query <text>…` (top results), `--clipboard` (search over 5,000 clips), `--clipboard-store`, `--emoji`, `--memory` or `--menus` (menu scanner on its own menus; needs Accessibility access) |
 | Test | `xcodebuild test -workspace Open.xcworkspace -scheme OpenKit -destination 'platform=macOS'` |
 
 ## Architecture
@@ -39,4 +39,5 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - Toggle Desktop Icons must relaunch Finder with `terminate()`, because Finder reads the setting only at launch. Do not kill it, since it can be copying files.
 - Commands belong to a `CommandGroup` that Settings turns on or off as a whole. A group with a `requiredApp` shows only where that app is installed.
 - Never use `NSAlert` for confirmation: the system gives alerts of a background app no keyboard focus. Ask in the panel with `needsConfirmation`.
-- The README pictures are real screenshots in `.github/`.
+- The README pictures are real screenshots in `.github/`. `numbers.svg` holds measured values; change them only after a new measurement.
+- Check the clipboard every half second and no slower: of two texts copied within one interval, only the second is seen.

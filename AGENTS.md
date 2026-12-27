@@ -31,6 +31,8 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - Do not commit release builds. Keep notarized output such as `build-release/` out of git.
 - The search field and results list are AppKit views that observe the model in `layout()`. Keep typing and arrow keys out of the SwiftUI graph, and do not read `searchText` or `selection` in `PanelContentView.body`.
 - System Settings results come from the `searchTerms` files inside Apple's Settings extensions (`SettingsIndexClient`). Add a missing keyword to `extraKeywords`. Keep word-start matching for settings, because fuzzy matches would bury apps.
+- Take panel spacing from `PanelMetrics`. Its heights make the list end on a whole row above the bottom buttons, so check `OpenBench --snapshot` pictures (`--light` for light mode) after a change.
+- Views that need the kind of the selection read `primaryAction`, which changes much less often than `selection`.
 - Menu bar search (`MenuItemClient`) needs Accessibility access and reads the app that owns the menu bar each time the panel opens. An empty query shows only apps.
 - Built-in commands are cases of `Command`, run by `CommandClient`. A command with a `scope` opens a list inside the panel (`SnippetClient`) instead of closing it.
 - Clipboard history (`ClipboardStore`) keeps text for 7 days in a private SQLite file and skips content marked as concealed. Never write copied text to logs, `launchStats` or any other file. The list loads short previews and is searched in memory; the full text is read on paste.

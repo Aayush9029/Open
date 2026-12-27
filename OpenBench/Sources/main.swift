@@ -26,6 +26,14 @@ prepareDependencies {
     $0.menuItemClient.scan = { sampleMenuItems }
     $0.commandClient.run = { _ in }
     $0.scopeClient.perform = { _, _ in }
+    $0.scopeClient.transcripts = {
+        [("Move the next event below the search field", "2 hours ago"), ("Reply to the design review notes", "yesterday")].map { text, time in
+            AppEntry(
+                id: .init(rawValue: "transcript:\(text)"), name: text, bundleID: nil, url: URL(string: "clip:")!, version: nil,
+                snippet: .init(kind: .clipboard, text: text, sourceName: "Petal", sourceURL: URL(filePath: "/Applications/Petal.app"), note: time)
+            )
+        }
+    }
     $0.calendarClient = .noop
     $0.calendarClient.upcoming = {
         guard CommandLine.arguments.contains("--snapshot") else { return [] }
@@ -243,7 +251,7 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) async {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
-    window.appearance = NSAppearance(named: .darkAqua)
+    window.appearance = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
     window.backgroundColor = .init(white: 0.12, alpha: 1)
     let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
     window.contentView = host
@@ -291,10 +299,17 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) async {
         model.searchText = query
         save("6-\(query)")
     }
-    for (scope, query) in [(Scope.emoji, "lol"), (.clipboard, "model"), (.processes, "finder"), (.network, "toronto"), (.schedule, "lunch")] {
+    for (scope, query) in [(Scope.emoji, "lol"), (.clipboard, "model"), (.processes, "finder"), (.network, "toronto"), (.schedule, "lunch"), (.transcripts, "reply")] {
         model.open(scope)
         while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(5)) }
         save("9-\(scope)")
+        if scope == .processes {
+            press("s", modifiers: .command)
+            save("9-processes-memory")
+            model.submitSelected()
+            save("9-processes-confirm")
+            model.toggleProcessSort()
+        }
         model.searchText = query
         save("9-\(scope)-\(query)")
         press("\u{1B}", code: 53)

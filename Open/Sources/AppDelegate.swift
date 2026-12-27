@@ -32,7 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in model?.toggle() }
         }
 
-        Task { await model.task() }
+        Task {
+            await model.task()
+            await IconCache.shared.prewarm(model.filteredApps)
+        }
     }
 
     private func showSettings(model: LauncherModel) {

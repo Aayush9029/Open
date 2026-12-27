@@ -15,8 +15,16 @@ public final class LauncherModel {
     @ObservationIgnored @Shared(.hasLaunchedBefore) public var hasLaunchedBefore: Bool = false
     @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps: Bool = true
 
-    public var searchText = ""
-    public var selection: AppEntry?
+    /// Updates the selection in the same transaction, so a keystroke costs one view update, not two.
+    public var searchText = "" {
+        didSet { if searchText != oldValue { searchChanged() } }
+    }
+    public var selection: AppEntry? {
+        didSet { if hasSelection != (selection != nil) { hasSelection = selection != nil } }
+    }
+
+    /// Changes only when a selection appears or disappears, for views that don't care which app it is.
+    public private(set) var hasSelection = false
     public var isReindexing = false
     public var launchAtLoginEnabled = false
 
@@ -30,62 +38,31 @@ public final class LauncherModel {
 
     /// Weight of the frecency boost applied on top of a fuzzy match. Kept below 1 so a
     /// clearly better text match can never be buried by a frequently-used weaker match.
-    static let frecencyWeight = 0.8
+    nonisolated static let frecencyWeight = 0.8
     /// Saturation constant for the frecency boost: `f / (f + k)` maps any frecency into
     /// `[0, 1)`, so an app launched 1000 times can't dominate purely on frequency.
-    static let frecencySaturation = 3.0
+    nonisolated static let frecencySaturation = 3.0
     /// Flat bonus added to a query→alias match so user-defined aliases outrank incidental name hits.
-    static let aliasBonus = 50
+    nonisolated static let aliasBonus = 50
     private static let safariBundleID = "com.apple.Safari"
     private static let safariAppURL = URL(filePath: "/System/Cryptexes/App/System/Applications/Safari.app")
 
+    @ObservationIgnored private var searchCache = SearchCache()
+
     public var filteredApps: [AppEntry] {
-        let now = date.now
-        let hidden = hiddenApps
-        let apps = Array(appIndex).filter { app in
-            guard let bundleID = app.bundleID else { return true }
-            return !hidden.contains(bundleID)
-        }
-        guard !searchText.isEmpty else {
-            return apps.sorted { lhs, rhs in
-                let left = frecencyScore(lhs, now)
-                let right = frecencyScore(rhs, now)
-                if left != right { return left > right }
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
-        }
-        return apps
-            .compactMap { app -> (app: AppEntry, score: Double)? in
-                guard let fuzzy = bestMatchScore(for: app, query: searchText) else { return nil }
-                return (app, rankedScore(app, fuzzy: fuzzy, now: now))
-            }
-            .sorted { lhs, rhs in
-                if lhs.score != rhs.score { return lhs.score > rhs.score }
-                return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedAscending
-            }
-            .map(\.app)
+        searchCache.results(
+            query: searchText,
+            apps: appIndex,
+            aliases: appAliases,
+            hidden: hiddenApps,
+            stats: launchStats,
+            now: date.now
+        )
     }
 
-    /// Best fuzzy score for an app against its display name and any user aliases. Aliases carry a
-    /// bonus so an explicitly-set alias reliably surfaces its app even when the name doesn't match.
-    func bestMatchScore(for app: AppEntry, query: String) -> Int? {
-        var best = FuzzyMatcher.match(query: query, in: app.name)?.score
-        for alias in aliases(for: app) {
-            guard let match = FuzzyMatcher.match(query: query, in: alias) else { continue }
-            best = Swift.max(best ?? Int.min, match.score + Self.aliasBonus)
-        }
-        return best
-    }
-
-    func frecencyScore(_ app: AppEntry, _ now: Date) -> Double {
-        guard let bundleID = app.bundleID, let stat = launchStats[bundleID] else { return 0 }
-        return Frecency.score(stat: stat, now: now)
-    }
-
-    func rankedScore(_ app: AppEntry, fuzzy: Int, now: Date) -> Double {
-        let frecency = frecencyScore(app, now)
-        let boost = frecency / (frecency + Self.frecencySaturation)
-        return Double(fuzzy) * (1 + Self.frecencyWeight * boost)
+    nonisolated static func rankedScore(fuzzy: Int, frecency: Double) -> Double {
+        let boost = frecency / (frecency + frecencySaturation)
+        return Double(fuzzy) * (1 + frecencyWeight * boost)
     }
 
     public func task() async {
@@ -101,7 +78,8 @@ public final class LauncherModel {
     }
 
     public func searchChanged() {
-        selection = filteredApps.first
+        let first = filteredApps.first
+        if selection != first { selection = first }
     }
 
     public func moveSelection(by offset: Int) {
@@ -110,7 +88,7 @@ public final class LauncherModel {
             selection = nil
             return
         }
-        guard let current = selection, let index = apps.firstIndex(of: current) else {
+        guard let current = selection, let index = apps.firstIndex(where: { $0.id == current.id }) else {
             selection = apps.first
             return
         }
@@ -150,8 +128,7 @@ public final class LauncherModel {
         if windowClient.isVisible() {
             hide()
         } else {
-            searchText = ""
-            selection = filteredApps.first
+            resetSearch()
             show()
         }
     }
@@ -165,8 +142,16 @@ public final class LauncherModel {
         windowClient.hide()
     }
 
+    /// Resets while the panel is hidden so the next hot key press shows an already laid out list.
     public func panelDidClose() {
+        resetSearch()
         Task { await reindex() }
+    }
+
+    private func resetSearch() {
+        if !searchText.isEmpty { searchText = "" }
+        let first = filteredApps.first
+        if selection != first { selection = first }
     }
 
     public func reindex() async {
@@ -174,7 +159,7 @@ public final class LauncherModel {
         isReindexing = true
         defer { isReindexing = false }
         let scanned = await appIndexClient.scan(includeSystemApps: includeSystemApps)
-        $appIndex.withLock { $0 = scanned }
+        if appIndex != scanned { $appIndex.withLock { $0 = scanned } }
         if selection == nil { selection = filteredApps.first }
     }
 

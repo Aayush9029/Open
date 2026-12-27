@@ -3,7 +3,7 @@ import OpenKit
 import SwiftUI
 
 public struct PanelContentView: View {
-    @Bindable private var model: LauncherModel
+    private let model: LauncherModel
     private let onOpenSettings: () -> Void
 
     @State private var surface: ActionSurface = .collapsed
@@ -20,36 +20,29 @@ public struct PanelContentView: View {
     }
 
     public var body: some View {
-        let aliasMap = model.appAliases
-
         ZStack(alignment: .bottomTrailing) {
             VStack(spacing: 0) {
                 SearchHeaderView(
-                    text: $model.searchText,
+                    model: model,
                     isFocused: $searchFocused,
                     onSubmit: { model.submitSelected() },
+                    onMove: { handleArrow($0) == .handled },
+                    onDelete: { handleAliasDelete() == .handled },
                     onOpenSettings: onOpenSettings
                 )
                 Divider().opacity(0.5)
-                ResultsListView(
-                    apps: model.filteredApps,
-                    query: model.searchText,
-                    selection: model.selection,
-                    aliasMap: aliasMap,
-                    matchedAlias: { model.matchedAlias(for: $0, query: model.searchText) },
-                    shortcutHint: { showCommandDigitHints ? digitHint(for: $0) : nil },
-                    onSelect: { model.selection = $0 },
-                    onOpen: { model.submit($0) }
-                )
+                ResultsTable(model: model, showsShortcutHints: showCommandDigitHints)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             actionBar
             hiddenShortcuts
         }
         .frame(width: 760, height: 480)
         .onAppear { searchFocused = true }
-        .onChange(of: model.searchText) {
-            model.searchChanged()
-            setSurface(.collapsed)
+        .background {
+            if surface != .collapsed {
+                SearchTextObserver(model: model) { setSurface(.collapsed) }
+            }
         }
         .onModifierKeysChanged(mask: .command) { _, new in
             setCommandDigitHintsArmed(new.contains(.command))
@@ -114,14 +107,7 @@ public struct PanelContentView: View {
     private var actionBar: some View {
         GlassEffectContainer(spacing: 4) {
             HStack(alignment: .bottom, spacing: 8) {
-                Button { model.submitSelected() } label: {
-                    HStack(spacing: 6) {
-                        Text("Open Application")
-                        KeyCap(symbol: "return")
-                    }
-                }
-                .buttonStyle(.actionBar)
-                .disabled(model.selection == nil)
+                OpenSelectedButton(model: model)
 
                 actionsGlass
             }
@@ -376,15 +362,6 @@ public struct PanelContentView: View {
         }
     }
 
-    /// Rows 1–9 map to ⌘1–⌘9; the tenth row takes ⌘0, matching the digit order on the keyboard.
-    private func digitHint(for index: Int) -> String? {
-        switch index {
-        case 0...8: "\(index + 1)"
-        case 9: "0"
-        default: nil
-        }
-    }
-
     private func launchDigit(_ digit: Int) {
         let apps = model.filteredApps
         let index = digit == 0 ? 9 : digit - 1
@@ -424,6 +401,31 @@ public struct PanelContentView: View {
         .opacity(0)
         .frame(width: 0, height: 0)
         .accessibilityHidden(true)
+    }
+}
+
+/// Installed only while an action surface is open, so ordinary typing doesn't touch the panel.
+private struct SearchTextObserver: View {
+    let model: LauncherModel
+    let onChange: () -> Void
+
+    var body: some View {
+        Color.clear.onChange(of: model.searchText) { onChange() }
+    }
+}
+
+private struct OpenSelectedButton: View {
+    let model: LauncherModel
+
+    var body: some View {
+        Button { model.submitSelected() } label: {
+            HStack(spacing: 6) {
+                Text("Open Application")
+                KeyCap(symbol: "return")
+            }
+        }
+        .buttonStyle(.actionBar)
+        .disabled(!model.hasSelection)
     }
 }
 

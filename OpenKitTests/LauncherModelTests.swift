@@ -220,6 +220,22 @@ struct LauncherModelTests {
         #expect(model.selection?.name == "Google Chrome")
     }
 
+    @Test func cachedResultsFollowEveryInput() {
+        let safari = app("Safari")
+        let chrome = app("Chrome")
+        let model = model([safari, chrome])
+        expectNoDifference(model.filteredApps.map(\.name), ["Chrome", "Safari"])
+        setLaunches(model, ["Safari": 4])
+        expectNoDifference(model.filteredApps.map(\.name), ["Safari", "Chrome"])
+        model.searchText = "web"
+        #expect(model.filteredApps.isEmpty)
+        #expect(model.selection == nil)
+        model.addAlias("web", to: chrome)
+        expectNoDifference(model.filteredApps.map(\.name), ["Chrome"])
+        model.hideFromSearch(chrome)
+        #expect(model.filteredApps.isEmpty)
+    }
+
     // MARK: Launching
 
     @Test func launchRecordsFrecency() {

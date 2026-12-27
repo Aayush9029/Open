@@ -76,6 +76,19 @@ let project = Project(
             ]
         ),
         .target(
+            name: "OpenBench",
+            destinations: destinations,
+            product: .commandLineTool,
+            bundleId: "art.aayush.OpenBench",
+            deploymentTargets: deploymentTargets,
+            infoPlist: .default,
+            buildableFolders: ["OpenBench/Sources"],
+            dependencies: [
+                .target(name: "OpenKit"),
+                .target(name: "OpenUI"),
+            ]
+        ),
+        .target(
             name: "OpenKitTests",
             destinations: destinations,
             product: .unitTests,

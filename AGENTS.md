@@ -11,6 +11,7 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 | Resolve packages | `tuist install` |
 | Generate the workspace | `tuist generate --no-open` |
 | Build | `xcodebuild build -workspace Open.xcworkspace -scheme Open -destination 'platform=macOS'` |
+| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only) or `--snapshot <dir>` (pictures) |
 | Test | `xcodebuild test -workspace Open.xcworkspace -scheme OpenKit -destination 'platform=macOS'` |
 
 ## Architecture
@@ -20,10 +21,12 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 | `Open/` | App target: `OpenApp`, `AppDelegate`, `AppIcon.icon` |
 | `OpenKit/Sources` | `LauncherModel`, hot key, shared keys, clients (`AppIndexClient`, `AppLauncherClient`, `LoginItemClient`, `WindowClient`), `FuzzyMatcher`, `Frecency` |
 | `OpenUI/Sources` | Panel, search header, results list, actions surface, settings |
-| `OpenKitTests/` | Frecency, fuzzy matcher, and launcher model tests |
+| `OpenBench/` | Performance benchmark: compare its instruction counts, because times change with machine load |
+| `OpenKitTests/` | Frecency, fuzzy matcher, search index, and launcher model tests |
 
 ## Rules
 
 - Keep logic in `OpenKit` behind dependency clients. Views in `OpenUI` call the model only.
 - `*.xcodeproj` and `*.xcworkspace` are generated and ignored. Edit `Project.swift` and `Tuist/Package.swift`.
 - Do not commit release builds. Keep notarized output such as `build-release/` out of git.
+- The search field and results list are AppKit views that observe the model in `layout()`. Keep typing and arrow keys out of the SwiftUI graph, and do not read `searchText` or `selection` in `PanelContentView.body`.

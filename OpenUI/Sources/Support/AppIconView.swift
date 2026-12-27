@@ -4,9 +4,11 @@ struct AppIconView: View {
     let url: URL
 
     var body: some View {
-        Image(nsImage: IconCache.shared.icon(for: url))
-            .resizable()
-            .aspectRatio(contentMode: .fit)
+        if let icon = IconCache.shared.icon(for: url, points: 48) {
+            Image(decorative: icon, scale: 2)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+        }
     }
 }
 

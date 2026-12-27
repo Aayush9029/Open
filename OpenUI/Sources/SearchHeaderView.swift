@@ -1,9 +1,12 @@
+import OpenKit
 import SwiftUI
 
 struct SearchHeaderView: View {
-    @Binding var text: String
+    let model: LauncherModel
     var isFocused: FocusState<Bool>.Binding
     let onSubmit: () -> Void
+    let onMove: (Int) -> Bool
+    let onDelete: () -> Bool
     let onOpenSettings: () -> Void
 
     var body: some View {
@@ -11,11 +14,8 @@ struct SearchHeaderView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 20))
                 .foregroundStyle(.secondary)
-            TextField("Search apps", text: $text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 24, weight: .regular))
+            SearchField(model: model, onSubmit: onSubmit, onMove: onMove, onDelete: onDelete)
                 .focused(isFocused)
-                .onSubmit(onSubmit)
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 16))
@@ -30,9 +30,8 @@ struct SearchHeaderView: View {
 
 #if DEBUG
 #Preview("Search header") {
-    @Previewable @State var text = "saf"
     @Previewable @FocusState var focused: Bool
-    SearchHeaderView(text: $text, isFocused: $focused, onSubmit: {}, onOpenSettings: {})
+    SearchHeaderView(model: .preview(searchText: "saf"), isFocused: $focused, onSubmit: {}, onMove: { _ in true }, onDelete: { false }, onOpenSettings: {})
         .frame(width: 760)
         .background(.black)
 }

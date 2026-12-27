@@ -1,0 +1,278 @@
+import AppKit
+import OpenKit
+import OpenUI
+import os
+import SwiftUI
+
+let signposter = OSSignposter(subsystem: "art.aayush.OpenBench", category: .pointsOfInterest)
+let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+
+prepareDependencies {
+    $0.defaultFileStorage = .inMemory
+    $0.defaultAppStorage = UserDefaults(suiteName: "art.aayush.OpenBench.\(getpid())")!
+    $0.date = .constant(fixedNow)
+    $0.windowClient = .testValue
+}
+
+func report(_ name: String, _ samples: [Double], unit: String = "ms") {
+    let sorted = samples.sorted()
+    let median = sorted[sorted.count / 2]
+    let p95 = sorted[min(sorted.count - 1, sorted.count * 95 / 100)]
+    print(name.padding(toLength: 34, withPad: " ", startingAt: 0)
+        + String(format: "median %9.3f %@   p95 %9.3f %@", median, unit, p95, unit))
+}
+
+func milliseconds(_ body: () -> Void) -> Double {
+    let start = DispatchTime.now().uptimeNanoseconds
+    body()
+    return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+}
+
+func mainThreadCPU() -> Double {
+    Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1_000_000
+}
+
+/// Instructions retired by this process, in millions. Unlike time, barely affected by machine load.
+func instructions() -> Double {
+    var info = rusage_info_v4()
+    _ = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+        }
+    }
+    return Double(info.ri_instructions) / 1_000_000
+}
+
+func footprintMB() -> Double {
+    var info = rusage_info_v4()
+    _ = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+            proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+        }
+    }
+    return Double(info.ri_phys_footprint) / 1_048_576
+}
+
+@MainActor
+func pump(_ seconds: Double) {
+    let end = Date(timeIntervalSinceNow: seconds)
+    while Date() < end { RunLoop.main.run(mode: .default, before: end) }
+}
+
+@MainActor
+func makeModel(_ entries: IdentifiedArrayOf<AppEntry>) -> LauncherModel {
+    let model = LauncherModel()
+    model.$appIndex.withLock { $0 = entries }
+    model.$launchStats.withLock { stats in
+        stats = [:]
+        for (offset, entry) in entries.enumerated() where offset % 3 == 0 {
+            guard let bundleID = entry.bundleID else { continue }
+            stats[bundleID] = LaunchStat(
+                launchCount: offset % 17 + 1,
+                lastLaunchedAt: fixedNow.addingTimeInterval(-Double(offset) * 40_000)
+            )
+        }
+    }
+    model.$appAliases.withLock { aliases in
+        aliases = [:]
+        for (offset, entry) in entries.enumerated() where offset % 10 == 0 {
+            guard let bundleID = entry.bundleID else { continue }
+            aliases[bundleID] = ["browser\(offset)", String(entry.name.lowercased().reversed())]
+        }
+    }
+    return model
+}
+
+let queries = ["s", "sa", "saf", "safa", "safari", "t", "te", "term", "gc", "x", "xc", "code", "pre", " sys", "É", "browser", "zzzz", "a b", "MAIL"]
+
+@MainActor
+func digest(_ model: LauncherModel) -> String {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for query in [""] + queries {
+        model.searchText = query
+        for app in model.filteredApps {
+            let alias = model.matchedAlias(for: app, query: query) ?? "-"
+            for byte in "\(query)|\(app.id.rawValue)|\(alias)\n".utf8 {
+                hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+            }
+        }
+    }
+    model.searchText = ""
+    return String(hash, radix: 16)
+}
+
+@MainActor
+func benchSearch(_ label: String, _ model: LauncherModel, rounds: Int) {
+    var typing: [Double] = []
+    var arrows: [Double] = []
+    for _ in 0..<rounds {
+        for query in queries {
+            typing.append(milliseconds {
+                model.searchText = query
+                model.searchChanged()
+                _ = model.filteredApps
+            })
+        }
+        model.searchText = ""
+        model.searchChanged()
+        for _ in 0..<10 {
+            arrows.append(milliseconds {
+                model.moveSelection(by: 1)
+                _ = model.filteredApps
+            })
+        }
+    }
+    report("\(label): keystroke", typing)
+    report("\(label): arrow key", arrows)
+}
+
+struct Sample {
+    let wall: Double
+    let work: Double
+    let settledCPU: Double
+    let settledWork: Double
+}
+
+@MainActor
+func benchPanel(_ model: LauncherModel, rounds: Int) {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    model.searchText = ""
+    model.searchChanged()
+
+    var window: NSWindow!
+    let firstRender = milliseconds {
+        let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
+        host.setFrameSize(NSSize(width: 760, height: 480))
+        window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.orderBack(nil)
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+    }
+    report("panel: first render", [firstRender])
+    pump(0.5)
+    print("panel: first responder \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "none")")
+
+    func step(_ name: StaticString, _ change: () -> Void) -> Sample {
+        let instructionStart = instructions()
+        let interval = signposter.beginInterval(name)
+        let cpuStart = mainThreadCPU()
+        let wall = milliseconds {
+            change()
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+        }
+        signposter.endInterval(name, interval)
+        let layoutWork = instructions() - instructionStart
+        pump(0.12)
+        return Sample(wall: wall, work: layoutWork, settledCPU: mainThreadCPU() - cpuStart, settledWork: instructions() - instructionStart)
+    }
+
+    var typing: [Sample] = []
+    var arrows: [Sample] = []
+    for round in 0..<rounds {
+        for query in ["s", "sa", "saf", "", "t", "te", "ter", ""] {
+            let sample = step("keystroke") { model.searchText = query }
+            if round > 0 { typing.append(sample) }
+        }
+        for _ in 0..<8 {
+            let sample = step("arrow") { model.moveSelection(by: 1) }
+            if round > 0 { arrows.append(sample) }
+        }
+    }
+    for (name, samples) in [("keystroke", typing), ("arrow", arrows)] {
+        report("panel: \(name) to layout", samples.map(\.wall))
+        report("panel: \(name) to layout", samples.map(\.work), unit: "Minstr")
+        report("panel: \(name) settled main CPU", samples.map(\.settledCPU))
+        report("panel: \(name) settled", samples.map(\.settledWork), unit: "Minstr")
+    }
+    model.searchText = ""
+    for _ in 0..<model.filteredApps.count { model.moveSelection(by: 1); pump(0.01) }
+    pump(0.3)
+    report("panel: footprint, all rows seen", [footprintMB()], unit: "MB")
+    window.orderOut(nil)
+}
+
+/// Sends real key events through the window and saves a picture after each step.
+@MainActor
+func snapshotPanel(_ model: LauncherModel, to directory: String) {
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.backgroundColor = .init(white: 0.12, alpha: 1)
+    let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
+    window.contentView = host
+    window.orderBack(nil)
+    pump(0.6)
+
+    func press(_ characters: String, code: UInt16 = 0) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            window.sendEvent(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+            )!)
+        }
+    }
+    func save(_ name: String) {
+        pump(0.4)
+        print("\(name): query '\(model.searchText)' selection \(model.selection?.name ?? "none")")
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(filePath: "\(directory)/\(name).png"))
+    }
+
+    model.selection = model.filteredApps.first
+    save("1-all")
+    press("s"); press("a")
+    save("2-typed")
+    press("\u{F701}", code: 125)
+    save("3-down")
+    press("z"); press("q")
+    save("4-empty")
+    for _ in 0..<4 { press("\u{7F}", code: 51) }
+    for _ in 0..<15 { press("\u{F701}", code: 125) }
+    save("5-scrolled")
+}
+
+let indexer = AppIndexClient.liveValue
+var scans: [Double] = []
+var scanned: IdentifiedArrayOf<AppEntry> = []
+for _ in 0..<15 {
+    let start = DispatchTime.now().uptimeNanoseconds
+    scanned = await indexer.scan(includeSystemApps: true)
+    scans.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+}
+print("apps on this Mac: \(scanned.count)")
+report("scan: first in process", [scans[0]])
+report("scan: repeat", Array(scans.dropFirst()))
+
+var large = scanned
+for copy in 1...(1000 / max(1, scanned.count)) {
+    for entry in scanned {
+        let id = "\(entry.id.rawValue).\(copy)"
+        large.append(AppEntry(id: .init(rawValue: id), name: "\(entry.name) \(copy)", bundleID: id, url: entry.url, version: nil))
+    }
+}
+
+let real = makeModel(scanned)
+if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > flag + 1 {
+    snapshotPanel(real, to: CommandLine.arguments[flag + 1])
+    exit(0)
+}
+if CommandLine.arguments.contains("--panel") {
+    benchPanel(real, rounds: 6)
+    exit(0)
+}
+print("digest real: \(digest(real))")
+benchSearch("real", real, rounds: 40)
+benchPanel(real, rounds: 4)
+
+let big = makeModel(large)
+print("digest \(large.count): \(digest(big))")
+benchSearch("\(large.count) apps", big, rounds: 8)
+exit(0)

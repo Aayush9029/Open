@@ -24,12 +24,8 @@ enum IconTile {
         drawEdge(tile)
 
         let configuration = NSImage.SymbolConfiguration(pointSize: tile.height * symbolRatio, weight: .bold)
-            .applying(.init(paletteColors: [.white]))
         guard let symbol = symbol(String(parts[0]))?.withSymbolConfiguration(configuration) else { return }
-        let limit = tile.width * symbolLimit
-        let scale = min(1, limit / max(symbol.size.width, symbol.size.height))
-        let size = NSSize(width: symbol.size.width * scale, height: symbol.size.height * scale)
-        symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height))
+        draw(symbol, tint: .white, limit: tile.width * symbolLimit, in: bounds)
     }
 
     static func drawAsset(_ name: String, in bounds: NSRect) {
@@ -46,11 +42,21 @@ enum IconTile {
     /// A plain symbol without a tile, for the grid of symbols.
     static func drawGlyph(_ name: String, in bounds: NSRect, color: NSColor) {
         let configuration = NSImage.SymbolConfiguration(pointSize: bounds.height * 0.56, weight: .regular)
-            .applying(.init(paletteColors: [color]))
         guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return }
-        let scale = min(1, bounds.width * 0.9 / max(symbol.size.width, symbol.size.height))
+        draw(symbol, tint: color, limit: bounds.width * 0.9, in: bounds)
+    }
+
+    /// Tints the shape as a whole. A palette would paint every layer and hide the details of filled symbols.
+    private static func draw(_ symbol: NSImage, tint: NSColor, limit: CGFloat, in bounds: NSRect) {
+        let scale = min(1, limit / max(symbol.size.width, symbol.size.height))
         let size = NSSize(width: symbol.size.width * scale, height: symbol.size.height * scale)
-        symbol.draw(in: NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height))
+        let target = NSRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        symbol.draw(in: target)
+        tint.setFill()
+        target.insetBy(dx: -1, dy: -1).fill(using: .sourceIn)
+        context.endTransparencyLayer()
     }
 
     private static func tileRect(_ bounds: NSRect) -> NSRect {

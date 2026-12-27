@@ -1307,7 +1307,7 @@ private final class TextCache {
                 primaryNormal: Self.resolve(normalPrimary),
                 secondarySelected: Self.resolve(selectedPrimary),
                 secondaryNormal: Self.resolve(normalSecondary),
-                headerText: Self.resolve(.secondaryLabelColor),
+                headerText: Self.resolve(normalPrimary.withAlphaComponent(0.55)),
                 chipBgSelected: selectedPrimary.withAlphaComponent(0.1).cgColor,
                 chipBgNormal: normalPrimary.withAlphaComponent(0.1).cgColor,
                 hintBgSelected: selectedPrimary.withAlphaComponent(0.16).cgColor,

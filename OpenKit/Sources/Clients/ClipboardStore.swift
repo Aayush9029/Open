@@ -41,7 +41,15 @@ public actor ClipboardStore {
     }
 
     func removeExpired(at now: Date) {
-        run("DELETE FROM clips WHERE copied <= ?") { sqlite3_bind_double($0, 1, now.timeIntervalSince1970 - Self.lifetime) }
+        let cutoff = now.timeIntervalSince1970 - Self.lifetime
+        var hasExpired = false
+        run("SELECT 1 FROM clips WHERE copied <= ? LIMIT 1") {
+            sqlite3_bind_double($0, 1, cutoff)
+        } row: { _ in
+            hasExpired = true
+        }
+        guard hasExpired else { return }
+        run("DELETE FROM clips WHERE copied <= ?") { sqlite3_bind_double($0, 1, cutoff) }
     }
 
     func removeAll() { run("DELETE FROM clips") }
@@ -50,14 +58,32 @@ public actor ClipboardStore {
     public func entries(at now: Date) -> [AppEntry] {
         removeExpired(at: now)
         var entries: [AppEntry] = []
-        run("SELECT id, substr(text, 1, \(Self.previewLength)), source, path FROM clips ORDER BY copied DESC LIMIT \(Self.maximumRows)") { _ in } row: { row in
+        var urls: [String: URL] = [:]
+        run("""
+            SELECT id, CASE WHEN octet_length(text) <= \(Self.previewLength) THEN text ELSE substr(text, 1, \(Self.previewLength)) END, source, path
+            FROM clips ORDER BY copied DESC LIMIT \(Self.maximumRows)
+            """) { _ in } row: { row in
             let id = sqlite3_column_int64(row, 0)
             let text = Self.string(row, 1) ?? ""
+            let sourceName = Self.string(row, 2)
+            let sourceURL: URL? = if let path = Self.string(row, 3) {
+                if let cached = urls[path] {
+                    cached
+                } else {
+                    {
+                        let url = URL(filePath: path)
+                        urls[path] = url
+                        return url
+                    }()
+                }
+            } else {
+                nil
+            }
             entries.append(AppEntry(
                 id: .init(rawValue: "clip:\(id)"), name: Self.title(text), bundleID: nil, url: AppEntry.clipURL, version: nil,
                 snippet: .init(
-                    kind: .clipboard, text: text, sourceName: Self.string(row, 2),
-                    sourceURL: Self.string(row, 3).map { URL(filePath: $0) }, storedID: id
+                    kind: .clipboard, text: text, sourceName: sourceName,
+                    sourceURL: sourceURL, storedID: id
                 )
             ))
         }
@@ -72,7 +98,46 @@ public actor ClipboardStore {
 
     /// The start of the text on one line, without reading all of a long one.
     private static func title(_ text: String) -> String {
-        String(text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
+        var result: String?
+        text.utf8.withContiguousStorageIfAvailable { buffer in
+            var isASCII = true
+            let limit = min(buffer.count, 400)
+            var i = 0
+            while i < limit {
+                let byte = buffer[i]
+                if byte >= 0x80 || byte == 0x0D {
+                    isASCII = false
+                    break
+                }
+                i += 1
+            }
+            guard isASCII else { return }
+            result = String(unsafeUninitializedCapacity: min(200, limit)) { dest in
+                var out = 0
+                var pendingSpace = false
+                for idx in 0..<limit {
+                    let byte = buffer[idx]
+                    if byte == 0x20 || (byte >= 0x09 && byte <= 0x0C) {
+                        if out > 0 { pendingSpace = true }
+                    } else {
+                        if pendingSpace {
+                            if out < 200 {
+                                dest[out] = 0x20
+                                out += 1
+                            }
+                            pendingSpace = false
+                            if out >= 200 { break }
+                        }
+                        dest[out] = byte
+                        out += 1
+                        if out >= 200 { break }
+                    }
+                }
+                return out
+            }
+        }
+        if let result { return result }
+        return String(text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(200))
     }
 
     // MARK: SQLite
@@ -124,6 +189,8 @@ public actor ClipboardStore {
     }
 
     private static func string(_ row: OpaquePointer?, _ column: Int32) -> String? {
-        sqlite3_column_text(row, column).map { String(cString: $0) }
+        guard let pointer = sqlite3_column_text(row, column) else { return nil }
+        let count = Int(sqlite3_column_bytes(row, column))
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: count), as: UTF8.self)
     }
 }

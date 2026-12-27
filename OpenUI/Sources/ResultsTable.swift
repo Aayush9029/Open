@@ -28,6 +28,7 @@ struct ResultsTable: NSViewRepresentable {
         var scope: Scope
         var isScopeLoaded: Bool
         var pendingConfirmation: AppEntry.ID?
+        var aliasesVersion: Int
         var aliases: [String: [String]]
         var showsShortcutHints: Bool
         var processSort: ProcessSort
@@ -48,7 +49,7 @@ struct ResultsTable: NSViewRepresentable {
         private let document = ResultsDocumentView()
         private let header: HeaderView
         private let model: LauncherModel
-        private var content = Content(apps: [], query: "", scope: .root, isScopeLoaded: false, aliases: [:], showsShortcutHints: false, processSort: .cpu)
+        private var content = Content(apps: [], query: "", scope: .root, isScopeLoaded: false, aliasesVersion: -1, aliases: [:], showsShortcutHints: false, processSort: .cpu)
         private var selection: AppEntry.ID?
         private var selectionIndex: Int?
         private var visibleRows: [Int: ResultRowView] = [:]
@@ -140,13 +141,14 @@ struct ResultsTable: NSViewRepresentable {
             let newScope = model.scope
             let newScopeLoaded = model.isScopeLoaded
             let newPending = model.pendingConfirmation
-            let newAliases = model.appAliases
+            let newAliasesVersion = model.aliasesVersion
             let newHints = showsShortcutHints
             let newSort = model.processSort
             let newSelection = model.selection?.id
 
             let old = content
             let appsUnchanged = Content.sameApps(old.apps, newApps)
+            let aliasesChanged = old.aliasesVersion != newAliasesVersion
             let contentChanged = !appsUnchanged
                 || old.query != newQuery
                 || old.scope != newScope
@@ -154,7 +156,7 @@ struct ResultsTable: NSViewRepresentable {
                 || old.pendingConfirmation != newPending
                 || old.showsShortcutHints != newHints
                 || old.processSort != newSort
-                || old.aliases != newAliases
+                || aliasesChanged
             let selectionChanged = selection != newSelection
             let width = scrollView.contentSize.width
             let widthChanged = width > 0 && abs(document.frame.width - width) > 0.5
@@ -163,9 +165,10 @@ struct ResultsTable: NSViewRepresentable {
             let oldSelection = selection
             let oldSelectionIndex = selectionIndex
             let modeChanged = old.scope.columns != newScope.columns
+            let newAliases = aliasesChanged ? model.cachedAliases : old.aliases
             content = Content(
                 apps: newApps, query: newQuery, scope: newScope, isScopeLoaded: newScopeLoaded,
-                pendingConfirmation: newPending, aliases: newAliases, showsShortcutHints: newHints, processSort: newSort
+                pendingConfirmation: newPending, aliasesVersion: newAliasesVersion, aliases: newAliases, showsShortcutHints: newHints, processSort: newSort
             )
             selection = newSelection
             selectionIndex = Self.findSelectionIndex(newSelection, in: newApps, hint: appsUnchanged ? oldSelectionIndex : nil)
@@ -442,8 +445,13 @@ final class ResultsScrollView: NSScrollView {
 
     /// AppKit tracks observable reads made during layout and requests another pass when they change.
     override func layout() {
-        super.layout()
-        sync?()
+        if contentSize.width > 0 {
+            sync?()
+            super.layout()
+        } else {
+            super.layout()
+            sync?()
+        }
     }
 
     override func invalidateIntrinsicContentSize() {}

@@ -160,7 +160,8 @@ final class ModelTextField: NSTextField {
             if let editor = currentEditor() as? NSTextView {
                 if editor.string != query {
                     editor.string = query
-                    editor.setSelectedRange(NSRange(location: query.utf16.count, length: 0))
+                    let end = NSRange(location: query.utf16.count, length: 0)
+                    if editor.selectedRange() != end { editor.setSelectedRange(end) }
                 }
             } else if stringValue != query {
                 stringValue = query
@@ -235,6 +236,8 @@ private final class SearchFieldEditor: NSTextView {
         get { [] }
         set {}
     }
+
+    override func makeTouchBar() -> NSTouchBar? { nil }
 }
 
 /// Supplies a single-line field editor without Writing Tools, spell checking, or TextKit 2
@@ -247,6 +250,10 @@ private final class SearchFieldCell: NSTextFieldCell {
         view.allowsUndo = true
         view.usesFontPanel = false
         view.usesRuler = false
+        view.usesFindBar = false
+        view.usesFindPanel = false
+        view.usesInspectorBar = false
+        view.allowsCharacterPickerTouchBarItem = false
         view.isContinuousSpellCheckingEnabled = false
         view.isGrammarCheckingEnabled = false
         view.isAutomaticSpellingCorrectionEnabled = false

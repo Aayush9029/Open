@@ -104,10 +104,23 @@ public final class LauncherModel {
     @ObservationIgnored private var cachedHiddenApps: Set<String> = []
     @ObservationIgnored private var cachedLaunchStats: [String: LaunchStat] = [:]
     @ObservationIgnored private var sharedVersion = 0
+    @ObservationIgnored private var aliasesVersionCounter = 0
     @ObservationIgnored private var baseVersion = 0
     @ObservationIgnored private var menuVersion = 0
     @ObservationIgnored private var scopeVersion = 0
     private var sharedChangeToken = 0
+
+    public var aliasesVersion: Int {
+        _ = sharedChangeToken
+        refreshSharedIfNeeded()
+        return aliasesVersionCounter
+    }
+
+    public var cachedAliases: [String: [String]] {
+        _ = sharedChangeToken
+        refreshSharedIfNeeded()
+        return cachedAppAliases
+    }
 
     nonisolated private func markSharedDirty() {
         sharedDirty.store(true, ordering: .releasing)
@@ -119,6 +132,7 @@ public final class LauncherModel {
     @inline(__always)
     private func refreshSharedIfNeeded() {
         guard sharedDirty.exchange(false, ordering: .acquiringAndReleasing) else { return }
+        let oldAliases = cachedAppAliases
         withObservationTracking {
             cachedAppIndex = appIndex
             cachedAppAliases = appAliases
@@ -127,6 +141,7 @@ public final class LauncherModel {
         } onChange: { [weak self] in
             self?.markSharedDirty()
         }
+        if cachedAppAliases != oldAliases { aliasesVersionCounter &+= 1 }
         sharedVersion &+= 1
     }
 

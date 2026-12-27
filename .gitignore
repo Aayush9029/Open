@@ -14,3 +14,6 @@ xcuserdata/
 
 # macOS
 .DS_Store
+
+# Signed or notarized output
+build-release/

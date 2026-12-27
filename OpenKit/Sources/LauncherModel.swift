@@ -4,6 +4,7 @@ import IdentifiedCollections
 import IssueReporting
 import Observation
 import Sharing
+import Synchronization
 
 @MainActor
 @Observable
@@ -43,11 +44,17 @@ public final class LauncherModel {
     public private(set) var primaryAction: PrimaryAction?
     public private(set) var processSort = ProcessSort.cpu
     public var isReindexing = false
-    public private(set) var settingsIndex: [AppEntry] = []
-    public private(set) var commands: [AppEntry] = []
+    public private(set) var settingsIndex: [AppEntry] = [] {
+        didSet { baseVersion &+= 1 }
+    }
+    public private(set) var commands: [AppEntry] = [] {
+        didSet { baseVersion &+= 1 }
+    }
     public private(set) var scope = Scope.root
     /// Entries of the open scope. Loaded when it opens and dropped with the panel to save memory.
-    private var scopeItems: [AppEntry] = []
+    private var scopeItems: [AppEntry] = [] {
+        didSet { scopeVersion &+= 1 }
+    }
     public private(set) var isScopeLoaded = false
     /// The address or domain that the network list shows instead of this Mac's own address.
     private var lookupHost: String?
@@ -56,7 +63,9 @@ public final class LauncherModel {
     public private(set) var nextEvent: CalendarEvent?
     @ObservationIgnored private var eventScan: Task<Void, Never>?
     /// Commands of the app in use, read again each time the panel opens.
-    public private(set) var menuItems: [AppEntry] = []
+    public private(set) var menuItems: [AppEntry] = [] {
+        didSet { menuVersion &+= 1 }
+    }
     public private(set) var canSearchMenuItems = false
     @ObservationIgnored private var menuScan: Task<Void, Never>?
     public var launchAtLoginEnabled = false
@@ -88,23 +97,64 @@ public final class LauncherModel {
 
     @ObservationIgnored private var searchCache = SearchCache()
     @ObservationIgnored private var scopeCache = SearchCache()
+    @ObservationIgnored private let sharedDirty = Atomic<Bool>(true)
+    @ObservationIgnored private var cachedAppIndex: IdentifiedArrayOf<AppEntry> = []
+    @ObservationIgnored private var cachedAppAliases: [String: [String]] = [:]
+    @ObservationIgnored private var cachedHiddenApps: Set<String> = []
+    @ObservationIgnored private var cachedLaunchStats: [String: LaunchStat] = [:]
+    @ObservationIgnored private var sharedVersion = 0
+    @ObservationIgnored private var baseVersion = 0
+    @ObservationIgnored private var menuVersion = 0
+    @ObservationIgnored private var scopeVersion = 0
+    private var sharedChangeToken = 0
+
+    nonisolated private func markSharedDirty() {
+        sharedDirty.store(true, ordering: .releasing)
+        Task { @MainActor [weak self] in
+            self?.sharedChangeToken &+= 1
+        }
+    }
+
+    @inline(__always)
+    private func refreshSharedIfNeeded() {
+        guard sharedDirty.exchange(false, ordering: .acquiringAndReleasing) else { return }
+        withObservationTracking {
+            cachedAppIndex = appIndex
+            cachedAppAliases = appAliases
+            cachedHiddenApps = hiddenApps
+            cachedLaunchStats = launchStats
+        } onChange: { [weak self] in
+            self?.markSharedDirty()
+        }
+        sharedVersion &+= 1
+    }
 
     public var filteredApps: [AppEntry] {
+        _ = sharedChangeToken
+        refreshSharedIfNeeded()
+        let now = date.now
         guard scope == .root else {
+            let query = lookupHost == nil ? searchText : ""
+            if let fast = scopeCache.fastResults(query: query, baseVersion: 0, menuVersion: scopeVersion, sharedVersion: sharedVersion, now: now) {
+                return fast
+            }
             return scopeCache.results(
-                query: lookupHost == nil ? searchText : "",
-                input: .init(apps: [], commands: [], settings: [], menuItems: scopeItems, aliases: [:], hidden: [], stats: launchStats),
-                now: date.now
-            )
+                query: query, baseVersion: 0, menuVersion: scopeVersion, sharedVersion: sharedVersion, now: now
+            ) {
+                .init(apps: [], commands: [], settings: [], menuItems: scopeItems, aliases: [:], hidden: [], stats: cachedLaunchStats)
+            }
+        }
+        if let fast = searchCache.fastResults(query: searchText, baseVersion: baseVersion, menuVersion: menuVersion, sharedVersion: sharedVersion, now: now) {
+            return fast
         }
         return searchCache.results(
-            query: searchText,
-            input: .init(
-                apps: appIndex, commands: commands, settings: settingsIndex, menuItems: menuItems,
-                aliases: appAliases, hidden: hiddenApps, stats: launchStats
-            ),
-            now: date.now
-        )
+            query: searchText, baseVersion: baseVersion, menuVersion: menuVersion, sharedVersion: sharedVersion, now: now
+        ) {
+            .init(
+                apps: cachedAppIndex, commands: commands, settings: settingsIndex, menuItems: menuItems,
+                aliases: cachedAppAliases, hidden: cachedHiddenApps, stats: cachedLaunchStats
+            )
+        }
     }
 
     nonisolated static func rankedScore(fuzzy: Int, frecency: Double) -> Double {
@@ -461,7 +511,8 @@ public final class LauncherModel {
 
     public func aliases(for app: AppEntry) -> [String] {
         guard let bundleID = app.bundleID else { return [] }
-        return appAliases[bundleID] ?? []
+        refreshSharedIfNeeded()
+        return cachedAppAliases[bundleID] ?? []
     }
 
     public func addAlias(_ alias: String, to app: AppEntry) {

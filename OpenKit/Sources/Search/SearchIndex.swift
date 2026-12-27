@@ -427,6 +427,9 @@ struct SearchCache {
 
     private var input: Input?
     private var minute = 0
+    private var cachedBaseVersion = -1
+    private var cachedMenuVersion = -1
+    private var cachedSharedVersion = -1
     private var base = SearchIndex(apps: [], settings: [], aliases: [:], hidden: [])
     private var baseFrecency: [Double] = []
     private var menu = SearchIndex(menuItems: [], aliases: [:])
@@ -436,14 +439,49 @@ struct SearchCache {
     private var lastTextNeedle: [UInt8]?
     private var lastTextIndices: [Int]?
 
-    mutating func results(query newQuery: String, input new: Input, now: Date) -> [AppEntry] {
+    @inline(__always)
+    func fastResults(query newQuery: String, baseVersion: Int, menuVersion: Int, sharedVersion: Int, now: Date) -> [AppEntry]? {
         let newMinute = Int(now.timeIntervalSince1970 / 60)
+        guard query == newQuery,
+              cachedBaseVersion == baseVersion,
+              cachedMenuVersion == menuVersion,
+              cachedSharedVersion == sharedVersion,
+              minute == newMinute else { return nil }
+        return results
+    }
+
+    mutating func results(
+        query newQuery: String,
+        baseVersion: Int,
+        menuVersion: Int,
+        sharedVersion: Int,
+        now: Date,
+        makeInput: () -> Input
+    ) -> [AppEntry] {
+        let newMinute = Int(now.timeIntervalSince1970 / 60)
+        if input != nil,
+           cachedBaseVersion == baseVersion,
+           cachedMenuVersion == menuVersion,
+           cachedSharedVersion == sharedVersion,
+           minute == newMinute {
+            if query != newQuery {
+                recomputeResults(for: newQuery, menuItems: input!.menuItems)
+            }
+            return results
+        }
+        let new = makeInput()
         let old = input
-        let aliasesChanged = old?.aliases != new.aliases
-        let baseChanged = aliasesChanged || old?.apps != new.apps
-            || old?.commands != new.commands || old?.settings != new.settings || old?.hidden != new.hidden
-        let menuChanged = aliasesChanged || old?.menuItems != new.menuItems
-        let statsChanged = old?.stats != new.stats || minute != newMinute
+        let sharedChanged = old == nil || cachedSharedVersion != sharedVersion
+        let aliasesChanged = sharedChanged && old?.aliases != new.aliases
+        let baseChanged = old == nil || aliasesChanged
+            || cachedBaseVersion != baseVersion
+            || (sharedChanged && (old?.apps != new.apps || old?.hidden != new.hidden))
+        let menuChanged = old == nil || aliasesChanged || cachedMenuVersion != menuVersion
+        let statsChanged = old == nil || minute != newMinute || (sharedChanged && old?.stats != new.stats)
+
+        cachedBaseVersion = baseVersion
+        cachedMenuVersion = menuVersion
+        cachedSharedVersion = sharedVersion
 
         if baseChanged {
             base = SearchIndex(apps: new.apps, settings: new.commands + new.settings, aliases: new.aliases, hidden: new.hidden)
@@ -468,45 +506,49 @@ struct SearchCache {
             minute = newMinute
         }
         if query != newQuery {
-            if base.entries.isEmpty && menu.isPureText {
-                if newQuery.isEmpty {
-                    results = new.menuItems
+            recomputeResults(for: newQuery, menuItems: new.menuItems)
+        }
+        return results
+    }
+
+    private mutating func recomputeResults(for newQuery: String, menuItems: [AppEntry]) {
+        if base.entries.isEmpty && menu.isPureText {
+            if newQuery.isEmpty {
+                results = menuItems
+                lastTextNeedle = nil
+                lastTextIndices = nil
+            } else {
+                let needle = SearchIndex.lowercasedTrimmedUTF8(newQuery)
+                if needle.isEmpty {
+                    results = menuItems
                     lastTextNeedle = nil
                     lastTextIndices = nil
                 } else {
-                    let needle = SearchIndex.lowercasedTrimmedUTF8(newQuery)
-                    if needle.isEmpty {
-                        results = new.menuItems
-                        lastTextNeedle = nil
-                        lastTextIndices = nil
+                    let candidates: [Int]? = if let prevNeedle = lastTextNeedle, let prevIndices = lastTextIndices,
+                                                !prevNeedle.isEmpty, needle.count >= prevNeedle.count,
+                                                WordCandidate.find(prevNeedle, in: needle) != nil {
+                        prevIndices
                     } else {
-                        let candidates: [Int]? = if let prevNeedle = lastTextNeedle, let prevIndices = lastTextIndices,
-                                                    !prevNeedle.isEmpty, needle.count >= prevNeedle.count,
-                                                    WordCandidate.find(prevNeedle, in: needle) != nil {
-                            prevIndices
-                        } else {
-                            nil
-                        }
-                        let matched = menu.matchPureText(needle: needle, candidateIndices: candidates)
-                        results = matched.apps
-                        lastTextNeedle = needle
-                        lastTextIndices = matched.indices
+                        nil
                     }
+                    let matched = menu.matchPureText(needle: needle, candidateIndices: candidates)
+                    results = matched.apps
+                    lastTextNeedle = needle
+                    lastTextIndices = matched.indices
                 }
-            } else {
-                var scored: [SearchIndex.Scored] = []
-                if !base.entries.isEmpty {
-                    base.appendScored(query: newQuery, frecency: baseFrecency, orderOffset: 0, into: &scored)
-                }
-                if !menu.entries.isEmpty {
-                    menu.appendScored(query: newQuery, frecency: menuFrecency, orderOffset: base.entries.count, into: &scored)
-                }
-                scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
-                results = scored.map(\.app)
             }
-            query = newQuery
+        } else {
+            var scored: [SearchIndex.Scored] = []
+            if !base.entries.isEmpty {
+                base.appendScored(query: newQuery, frecency: baseFrecency, orderOffset: 0, into: &scored)
+            }
+            if !menu.entries.isEmpty {
+                menu.appendScored(query: newQuery, frecency: menuFrecency, orderOffset: base.entries.count, into: &scored)
+            }
+            scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+            results = scored.map(\.app)
         }
-        return results
+        query = newQuery
     }
 
     private static func frecency(_ index: SearchIndex, stats: [String: LaunchStat], now: Date) -> [Double] {

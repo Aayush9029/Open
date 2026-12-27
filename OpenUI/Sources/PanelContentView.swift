@@ -144,6 +144,11 @@ public struct PanelContentView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
     }
 
+    private func openTitle(for app: AppEntry) -> LocalizedStringKey {
+        if app.menuItem != nil { return "Run Command" }
+        return app.setting == nil ? "Open Application" : "Open in System Settings"
+    }
+
     @ViewBuilder private var actionsPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let app = model.selection {
@@ -154,13 +159,13 @@ public struct PanelContentView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 4)
 
-                ActionRow(app.setting == nil ? "Open Application" : "Open in System Settings", systemImage: "arrow.up.forward.app", action: {
+                ActionRow(openTitle(for: app), systemImage: "arrow.up.forward.app", action: {
                     setSurface(.collapsed)
                     model.submit(app)
                 }) {
                     KeyCap(symbol: "return")
                 }
-                if app.setting == nil {
+                if app.isApp {
                     ActionRow("Reveal in Finder", systemImage: "folder", action: {
                         setSurface(.collapsed)
                         model.revealInFinder(app)
@@ -181,17 +186,19 @@ public struct PanelContentView: View {
                     }
                 }
 
-                Divider()
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                if app.menuItem == nil {
+                    Divider()
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
 
-                ActionRow("Hide from Search", systemImage: "eye.slash", tint: .orange, action: {
-                    setSurface(.collapsed)
-                    model.hideFromSearch(app)
-                }) {
-                    KeyChord("⇧", "⌘", "H")
+                    ActionRow("Hide from Search", systemImage: "eye.slash", tint: .orange, action: {
+                        setSurface(.collapsed)
+                        model.hideFromSearch(app)
+                    }) {
+                        KeyChord("⇧", "⌘", "H")
+                    }
                 }
-                .padding(.bottom, 10)
+                Color.clear.frame(height: 10)
             } else {
                 Text("No app selected")
                     .foregroundStyle(.secondary)

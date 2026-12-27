@@ -241,6 +241,7 @@ private final class ResultRowView: NSView {
     }
 
     private static let nameFont = NSFont.systemFont(ofSize: 15)
+    private static let sourceFont = NSFont.systemFont(ofSize: 12)
     private static let detailFont = NSFont.systemFont(ofSize: 13)
     private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
@@ -249,6 +250,8 @@ private final class ResultRowView: NSView {
     private let icon = CALayer()
     private let name = TextLayer()
     private let detail = TextLayer()
+    private let sourceIcon = CALayer()
+    private let sourceName = TextLayer()
     private var chips: [TextLayer] = []
     private var hint: TextLayer?
 
@@ -264,7 +267,7 @@ private final class ResultRowView: NSView {
         wantsLayer = true
         highlight.cornerRadius = 10
         highlight.isHidden = true
-        [highlight, icon, name, detail].forEach { layer?.addSublayer($0) }
+        [highlight, icon, name, detail, sourceIcon, sourceName].forEach { layer?.addSublayer($0) }
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -316,13 +319,14 @@ private final class ResultRowView: NSView {
         var needsLayout = false
         if content.app != old?.app {
             icon.contents = IconCache.shared.icon(for: content.app.iconURL, points: 22)
-            setAccessibilityLabel(content.app.name)
+            setAccessibilityLabel([content.app.name, content.app.detail, content.app.source?.name].compactMap(\.self).joined(separator: ", "))
         }
         if content.app != old?.app {
             name.text = TextLine(content.app.name, font: Self.nameFont)
-            detail.text = content.app.setting.map {
-                TextLine($0.isPane ? "System Settings" : $0.pane, font: Self.detailFont)
-            }
+            detail.text = content.app.detail.map { TextLine($0, font: Self.detailFont) }
+            let source = content.app.source
+            sourceName.text = source.map { TextLine($0.name, font: Self.sourceFont) }
+            sourceIcon.contents = source.flatMap { IconCache.shared.icon(for: $0.iconURL, points: 16) }
             needsLayout = true
         }
         if content.chips != old?.chips ?? [] {
@@ -361,6 +365,7 @@ private final class ResultRowView: NSView {
             highlight.backgroundColor = NSColor.controlAccentColor.cgColor
             name.color = primary.cgColor
             hint?.color = primary.cgColor
+            sourceName.color = (isSelected ? primary : .secondaryLabelColor).cgColor
             detail.color = (isSelected ? primary : .secondaryLabelColor).cgColor
             for chip in chips { chip.color = (isSelected ? primary : .secondaryLabelColor).cgColor }
         }
@@ -372,6 +377,15 @@ private final class ResultRowView: NSView {
         icon.frame = NSRect(x: row.minX + 12, y: row.midY - 11, width: 22, height: 22)
 
         var trailing = row.maxX - 12
+        // The ⌘-digit badge takes the same place while it shows.
+        let showsSource = sourceName.text != nil && hint == nil
+        sourceIcon.isHidden = !showsSource
+        sourceName.isHidden = !showsSource
+        if showsSource {
+            place(sourceName, trailing: trailing)
+            sourceIcon.frame = NSRect(x: sourceName.frame.minX - 20, y: row.midY - 8, width: 16, height: 16)
+            trailing = sourceIcon.frame.minX - 8
+        }
         for chip in chips.reversed() {
             place(chip, trailing: trailing)
             trailing = chip.frame.minX - 4
@@ -388,7 +402,7 @@ private final class ResultRowView: NSView {
         if let hint { place(hint, trailing: row.maxX - 10) }
 
         let scale = window?.backingScaleFactor ?? 2
-        for layer in [name, detail, hint].compactMap(\.self) + chips { layer.contentsScale = scale }
+        for layer in [name, detail, sourceName, hint].compactMap(\.self) + chips { layer.contentsScale = scale }
     }
 
     private func place(_ badge: TextLayer, trailing: CGFloat) {

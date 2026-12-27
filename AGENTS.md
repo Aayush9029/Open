@@ -11,7 +11,7 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 | Resolve packages | `tuist install` |
 | Generate the workspace | `tuist generate --no-open` |
 | Build | `xcodebuild build -workspace Open.xcworkspace -scheme Open -destination 'platform=macOS'` |
-| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only), `--snapshot <dir>` (pictures) or `--query <text>…` (top results) |
+| Benchmark | Build scheme `OpenBench` with `-configuration Release`, then run it with `--panel` (UI only), `--snapshot <dir>` (pictures) `--query <text>…` (top results) or `--menus` (menu scanner on its own menus; needs Accessibility access) |
 | Test | `xcodebuild test -workspace Open.xcworkspace -scheme OpenKit -destination 'platform=macOS'` |
 
 ## Architecture
@@ -31,3 +31,4 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - Do not commit release builds. Keep notarized output such as `build-release/` out of git.
 - The search field and results list are AppKit views that observe the model in `layout()`. Keep typing and arrow keys out of the SwiftUI graph, and do not read `searchText` or `selection` in `PanelContentView.body`.
 - System Settings results come from the `searchTerms` files inside Apple's Settings extensions (`SettingsIndexClient`). Add a missing keyword to `extraKeywords`. Keep word-start matching for settings, because fuzzy matches would bury apps.
+- Menu bar search (`MenuItemClient`) needs Accessibility access and reads the app that owns the menu bar each time the panel opens. An empty query shows only apps.

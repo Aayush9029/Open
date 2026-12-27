@@ -57,7 +57,13 @@ public struct SettingsView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 640, minHeight: 440)
-        .onAppear { model.refreshLoginState() }
+        .onAppear {
+            model.refreshLoginState()
+            model.refreshMenuItemAccess()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            model.refreshMenuItemAccess()
+        }
     }
 
     private var sidebarSelection: Binding<SettingsTab?> {
@@ -114,6 +120,18 @@ private struct GeneralPane: View {
                     get: { model.includeSystemApps },
                     set: { model.setIncludeSystemApps($0) }
                 ))
+            }
+
+            Section("Menu items") {
+                if model.canSearchMenuItems {
+                    LabeledContent("Accessibility access", value: "Allowed")
+                } else {
+                    LabeledContent("Accessibility access") {
+                        Button("Allow…") { model.requestMenuItemAccess() }
+                    }
+                }
+                Text("Search and run menu bar commands of the app you’re using.")
+                    .settingDescription()
             }
 
             Section("Index") {

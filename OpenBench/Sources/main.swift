@@ -5,6 +5,16 @@ import os
 import SwiftUI
 
 let signposter = OSSignposter(subsystem: "art.aayush.OpenBench", category: .pointsOfInterest)
+let sampleMenuItems = [
+    (["File"], "Export as PDF…", nil), (["File"], "Close Window", "⇧⌘W"), (["View"], "Show Tab Overview", "⇧⌘\\"),
+    (["Edit", "Find"], "Find Next", "⌘G"), (["Window"], "Night Reader", nil),
+].map { (path: [String], title: String, shortcut: String?) in
+    let id = "menu:com.apple.Safari/\(path.joined(separator: "/"))/\(title)"
+    return AppEntry(
+        id: .init(rawValue: id), name: title, bundleID: id, url: URL(filePath: "/Applications/Safari.app"), version: nil,
+        menuItem: .init(appName: "Safari", path: path, shortcut: shortcut)
+    )
+}
 let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
 
 prepareDependencies {
@@ -12,6 +22,8 @@ prepareDependencies {
     $0.defaultAppStorage = UserDefaults(suiteName: "art.aayush.OpenBench.\(getpid())")!
     $0.date = .constant(fixedNow)
     $0.windowClient = .testValue
+    $0.menuItemClient = .testValue
+    $0.menuItemClient.scan = { sampleMenuItems }
     $0.loginItemClient = .testValue
     $0.loginItemClient.isEnabled = { false }
     if CommandLine.arguments.contains("--no-settings") { $0.settingsIndexClient.scan = { [] } }
@@ -140,6 +152,8 @@ struct Sample {
 
 @MainActor
 func benchPanel(_ model: LauncherModel, rounds: Int) {
+    model.show()
+    pump(0.05)
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     model.searchText = ""
@@ -204,6 +218,8 @@ func benchPanel(_ model: LauncherModel, rounds: Int) {
 /// Sends real key events through the window and saves a picture after each step.
 @MainActor
 func snapshotPanel(_ model: LauncherModel, to directory: String) {
+    model.show()
+    pump(0.05)
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
@@ -251,9 +267,44 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) {
     save("7-actions")
     press("H", code: 4, modifiers: [.command, .shift])
     save("8-hidden")
-    for query in ["display", "night shift", "dark mode", "dock"] {
+    for query in ["night", "export", "find", "wi", "dock"] {
         model.searchText = query
         save("6-\(query)")
+    }
+}
+
+final class MenuTarget: NSObject {
+    var runs = 0
+    @objc func run() { runs += 1 }
+}
+
+/// Reads and runs this process's own menu bar through Accessibility.
+@MainActor
+func checkMenuScanner() async {
+    _ = NSApplication.shared
+    let target = MenuTarget()
+    let bar = NSMenu()
+    for title in ["Apple", "File"] {
+        let menu = NSMenu(title: title)
+        for index in 0..<300 {
+            let item = menu.addItem(withTitle: "\(title) Command \(index)", action: #selector(MenuTarget.run), keyEquivalent: index == 0 ? "e" : "")
+            item.keyEquivalentModifierMask = [.command, .shift]
+            item.target = target
+        }
+        let holder = bar.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        holder.submenu = menu
+    }
+    NSApp.setActivationPolicy(.regular)
+    NSApp.mainMenu = bar
+    NSApp.finishLaunching()
+    pump(0.3)
+    print("trusted: \(AXIsProcessTrusted())")
+    let start = Date()
+    let items = await MenuScanner.shared.scan(.current)
+    print("scanned \(items.count) items in \(Int(Date().timeIntervalSince(start) * 1000)) ms, first: \(items.first?.name ?? "none") \(items.first?.detail ?? "")")
+    if let first = items.first {
+        await MenuScanner.shared.perform(first.id)
+        print("runs after perform: \(target.runs)")
     }
 }
 
@@ -278,6 +329,10 @@ for copy in 1...(1000 / max(1, scanned.count)) {
 }
 
 let real = await makeModel(scanned)
+if CommandLine.arguments.contains("--menus") {
+    await checkMenuScanner()
+    exit(0)
+}
 if let flag = CommandLine.arguments.firstIndex(of: "--query") {
     for query in CommandLine.arguments.dropFirst(flag + 1) {
         real.searchText = query

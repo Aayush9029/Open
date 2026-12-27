@@ -13,6 +13,7 @@ public final class LauncherModel {
     @ObservationIgnored @Shared(.appAliases) public var appAliases: [String: [String]] = [:]
     @ObservationIgnored @Shared(.hiddenApps) public var hiddenApps: Set<String> = []
     @ObservationIgnored @Shared(.hasLaunchedBefore) public var hasLaunchedBefore: Bool = false
+    @ObservationIgnored @Shared(.hasRequestedMenuAccess) private var hasRequestedMenuAccess: Bool = false
     @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps: Bool = true
 
     /// Updates the selection in the same transaction, so a keystroke costs one view update, not two.
@@ -27,10 +28,15 @@ public final class LauncherModel {
     public private(set) var hasSelection = false
     public var isReindexing = false
     public private(set) var settingsIndex: [AppEntry] = []
+    /// Commands of the app in use, read again each time the panel opens.
+    public private(set) var menuItems: [AppEntry] = []
+    public private(set) var canSearchMenuItems = false
+    @ObservationIgnored private var menuScan: Task<Void, Never>?
     public var launchAtLoginEnabled = false
 
     @ObservationIgnored @Dependency(\.appIndexClient) private var appIndexClient
     @ObservationIgnored @Dependency(\.settingsIndexClient) private var settingsIndexClient
+    @ObservationIgnored @Dependency(\.menuItemClient) private var menuItemClient
     @ObservationIgnored @Dependency(\.appLauncherClient) private var appLauncherClient
     @ObservationIgnored @Dependency(\.windowClient) private var windowClient
     @ObservationIgnored @Dependency(\.loginItemClient) private var loginItemClient
@@ -54,11 +60,10 @@ public final class LauncherModel {
     public var filteredApps: [AppEntry] {
         searchCache.results(
             query: searchText,
-            apps: appIndex,
-            settings: settingsIndex,
-            aliases: appAliases,
-            hidden: hiddenApps,
-            stats: launchStats,
+            input: .init(
+                apps: appIndex, settings: settingsIndex, menuItems: menuItems,
+                aliases: appAliases, hidden: hiddenApps, stats: launchStats
+            ),
             now: date.now
         )
     }
@@ -79,6 +84,11 @@ public final class LauncherModel {
             show()
         }
         settingsIndex = await settingsIndexClient.scan()
+        refreshMenuItemAccess()
+        if !hasRequestedMenuAccess {
+            $hasRequestedMenuAccess.withLock { $0 = true }
+            if !canSearchMenuItems { menuItemClient.requestAccess() }
+        }
     }
 
     public func searchChanged() {
@@ -118,13 +128,16 @@ public final class LauncherModel {
 
     public func launch(_ app: AppEntry) {
         recordLaunch(app)
-        let client = appLauncherClient
-        Task { await client.launch(app) }
+        if app.menuItem != nil {
+            Task { [menuItemClient] in await menuItemClient.perform(app.id) }
+        } else {
+            Task { [appLauncherClient] in await appLauncherClient.launch(app) }
+        }
         hide()
     }
 
     public func revealInFinder(_ app: AppEntry) {
-        guard app.setting == nil else { return }
+        guard app.isApp else { return }
         appLauncherClient.revealInFinder(app.url)
         hide()
     }
@@ -139,6 +152,7 @@ public final class LauncherModel {
     }
 
     public func show() {
+        scanMenuItems()
         windowClient.reposition()
         windowClient.show()
     }
@@ -149,6 +163,8 @@ public final class LauncherModel {
 
     /// Resets while the panel is hidden so the next hot key press shows an already laid out list.
     public func panelDidClose() {
+        menuScan?.cancel()
+        menuItems = []
         resetSearch()
         Task { await reindex() }
     }
@@ -197,8 +213,9 @@ public final class LauncherModel {
         }
     }
 
+    /// Menu items can't be hidden: Settings could only list them while their app is in use.
     public func hideFromSearch(_ app: AppEntry) {
-        guard let bundleID = app.bundleID else { return }
+        guard app.menuItem == nil, let bundleID = app.bundleID else { return }
         $hiddenApps.withLock { _ = $0.insert(bundleID) }
         if selection == app { selection = filteredApps.first }
     }
@@ -212,6 +229,25 @@ public final class LauncherModel {
         (Array(appIndex) + settingsIndex)
             .filter { app in app.bundleID.map(hiddenApps.contains) ?? false }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    public func refreshMenuItemAccess() {
+        canSearchMenuItems = menuItemClient.isTrusted()
+    }
+
+    public func requestMenuItemAccess() {
+        menuItemClient.requestAccess()
+    }
+
+    private func scanMenuItems() {
+        menuScan?.cancel()
+        menuScan = Task { [menuItemClient] in
+            let items = await menuItemClient.scan()
+            guard !Task.isCancelled, menuItems != items else { return }
+            let hadSelection = selection != nil
+            menuItems = items
+            if !hadSelection || !filteredApps.contains(where: { $0.id == selection?.id }) { searchChanged() }
+        }
     }
 
     public func refreshLoginState() {

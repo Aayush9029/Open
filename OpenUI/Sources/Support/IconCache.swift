@@ -35,7 +35,6 @@ public final class IconCache {
 
     private static func render(_ url: URL, points: Int) -> CGImage? {
         let pixels = points * 2
-        let source = NSWorkspace.shared.icon(forFile: url.path)
         guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -45,9 +44,27 @@ public final class IconCache {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
-        source.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+        let bounds = NSRect(x: 0, y: 0, width: pixels, height: pixels)
+        if url.scheme == "symbol" {
+            drawSymbol(url.absoluteString.replacing("symbol:", with: ""), in: bounds)
+        } else {
+            NSWorkspace.shared.icon(forFile: url.path).draw(in: bounds)
+        }
         NSGraphicsContext.restoreGraphicsState()
 
         return bitmap.cgImage
+    }
+
+    /// A white symbol on a gray tile, in the proportions of the System Settings icons.
+    private static func drawSymbol(_ name: String, in bounds: NSRect) {
+        let tile = bounds.insetBy(dx: bounds.width * 0.09, dy: bounds.height * 0.09)
+        NSColor.systemGray.setFill()
+        NSBezierPath(roundedRect: tile, xRadius: tile.width * 0.24, yRadius: tile.width * 0.24).fill()
+        let configuration = NSImage.SymbolConfiguration(pointSize: bounds.height * 0.46, weight: .medium)
+            .applying(.init(paletteColors: [.white]))
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else { return }
+        symbol.draw(at: NSPoint(x: bounds.midX - symbol.size.width / 2, y: bounds.midY - symbol.size.height / 2),
+                    from: .zero, operation: .sourceOver, fraction: 1)
     }
 }

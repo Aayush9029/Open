@@ -161,6 +161,34 @@ struct LauncherModelTests {
         expectNoDifference(names("dsp"), [])
     }
 
+    @Test func menuItemsMatchTheAppInUseAndRunThroughTheMenuClient() async {
+        let performed = LockIsolated<[String]>([])
+        let export = AppEntry(
+            id: "menu:x/File/Export…", name: "Export…", bundleID: "menu:x/File/Export…", url: URL(filePath: "/X.app"),
+            version: nil, menuItem: .init(appName: "X", path: ["File"], shortcut: "⇧⌘E")
+        )
+        await withDependencies {
+            $0.appIndexClient = AppIndexClient(scan: { _ in [] })
+            $0.menuItemClient.isTrusted = { true }
+            $0.menuItemClient.scan = { [export] }
+            $0.menuItemClient.perform = { id in performed.withValue { $0.append(id.rawValue) } }
+        } operation: {
+            let model = model([app("Xcode")])
+            model.show()
+            while model.menuItems.isEmpty { await Task.yield() }
+            expectNoDifference(model.filteredApps.map(\.name), ["Xcode"])
+            model.searchText = "export"
+            expectNoDifference(model.filteredApps, [export])
+            model.hideFromSearch(export)
+            expectNoDifference(model.filteredApps, [export])
+            model.submitSelected()
+            while performed.value.isEmpty { await Task.yield() }
+            expectNoDifference(performed.value, [export.id.rawValue])
+            model.panelDidClose()
+            #expect(model.menuItems.isEmpty)
+        }
+    }
+
     @Test func liveSettingsIndexFindsDeepLinks() {
         let entries = SettingsIndexer.scan()
         let nightShift = entries.first { $0.url.absoluteString.hasSuffix("Displays-Settings.extension?nightShiftSection") }

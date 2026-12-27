@@ -94,6 +94,7 @@ final class ModelTextField: NSTextField {
 
     var model: LauncherModel?
     private var modelObserverID: Int?
+    nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
     private let placeholderLayer = CALayer()
     private var placeholderCache: [String: (image: CGImage, size: NSSize)] = [:]
     private var cachedAppearance: NSAppearance.Name?
@@ -104,10 +105,6 @@ final class ModelTextField: NSTextField {
         self.model = model
         modelObserverID = model.addObserver { [weak self] in self?.syncFromModel() }
         syncFromModel()
-    }
-
-    isolated deinit {
-        if let model, let id = modelObserverID { model.removeObserver(id) }
     }
 
     var promptText = "" {
@@ -122,6 +119,20 @@ final class ModelTextField: NSTextField {
         super.init(frame: frame)
         wantsLayer = true
         layer?.addSublayer(placeholderLayer)
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: LauncherModel.panelDidCloseNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.placeholderCache.removeAll()
+            }
+        }
+    }
+
+    isolated deinit {
+        if let model, let id = modelObserverID { model.removeObserver(id) }
+        if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     }
 
     @available(*, unavailable)

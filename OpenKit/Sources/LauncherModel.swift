@@ -122,6 +122,7 @@ public final class LauncherModel {
     @ObservationIgnored private var menuVersion = 0
     @ObservationIgnored private var scopeVersion = 0
     @ObservationIgnored private var isNotifyingBatch = false
+    @ObservationIgnored private var lastReindexAt: Date?
     @ObservationIgnored private var nextObserverID = 0
     @ObservationIgnored private var observers: [(id: Int, handler: @MainActor () -> Void)] = []
     private var sharedChangeToken = 0 {
@@ -233,6 +234,8 @@ public final class LauncherModel {
         snippetClient.recordClipboard(keepsClipboardHistory)
         if appIndex.isEmpty || needsAppIndexRepair {
             await reindex()
+        } else {
+            lastReindexAt = date.now
         }
         if selection == nil { selection = filteredApps.first }
         if !hasLaunchedBefore {
@@ -401,8 +404,9 @@ public final class LauncherModel {
         resetSearch()
         NotificationCenter.default.post(name: Self.panelDidCloseNotification, object: self)
         malloc_zone_pressure_relief(nil, 0)
+        let shouldReindex = lastReindexAt.map { date.now.timeIntervalSince($0) >= 60 } ?? true
         Task {
-            await reindex()
+            if shouldReindex { await reindex() }
             try? await Task.sleep(for: .milliseconds(150))
             malloc_zone_pressure_relief(nil, 0)
         }
@@ -585,6 +589,7 @@ public final class LauncherModel {
         isReindexing = true
         defer { isReindexing = false }
         let scanned = await appIndexClient.scan(includeSystemApps: includeSystemApps)
+        lastReindexAt = date.now
         if appIndex != scanned { $appIndex.withLock { $0 = scanned } }
         if selection == nil { selection = filteredApps.first }
     }

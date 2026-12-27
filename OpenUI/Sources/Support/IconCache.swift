@@ -78,8 +78,14 @@ public final class IconCache {
             guard pngStart + pngLen <= length,
                   bytes[header + 4] == 0x70, bytes[header + 5] == 0x6E,
                   bytes[header + 6] == 0x67, bytes[header + 7] == 0x20 else { return nil }
-            guard let copied = CFDataCreate(nil, bytes.advanced(by: pngStart), pngLen),
-                  let provider = CGDataProvider(data: copied),
+            guard let provider = CGDataProvider(
+                dataInfo: Unmanaged.passRetained(data).toOpaque(),
+                data: bytes.advanced(by: pngStart),
+                size: pngLen,
+                releaseData: { info, _, _ in
+                    if let info { Unmanaged<CFData>.fromOpaque(info).release() }
+                }
+            ),
                   let image = CGImage(pngDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent),
                   image.width > 0, image.height > 0 else { return nil }
             if image.width == image.height {
@@ -120,7 +126,7 @@ public final class IconCache {
         NotificationCenter.default.addObserver(
             forName: LauncherModel.panelDidCloseNotification,
             object: nil,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.clearTransientCaches()
@@ -157,7 +163,9 @@ public final class IconCache {
         emojiCache.removeAllObjects()
         Self.emojiSbix = nil
         Self.emojiAttributes.removeAll()
-        if !persistentKeys.isEmpty {
+        if persistentKeys.isEmpty {
+            cache.removeAll()
+        } else {
             cache = cache.filter { persistentKeys.contains($0.key) }
         }
         malloc_zone_pressure_relief(nil, 0)

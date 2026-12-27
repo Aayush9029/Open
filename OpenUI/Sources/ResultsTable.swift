@@ -103,7 +103,7 @@ struct ResultsTable: NSViewRepresentable {
             closeObserver = NotificationCenter.default.addObserver(
                 forName: LauncherModel.panelDidCloseNotification,
                 object: nil,
-                queue: .main
+                queue: nil
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     TextCache.shared.clear()
@@ -119,12 +119,13 @@ struct ResultsTable: NSViewRepresentable {
         }
 
         private func drainAfterClose() {
-            if !visibleEmojiRows.isEmpty || !spareEmojiRows.isEmpty {
-                for row in visibleEmojiRows.values { row.removeFromSuperview() }
-                for row in spareEmojiRows { row.removeFromSuperview() }
-                visibleEmojiRows.removeAll()
-                spareEmojiRows.removeAll()
-            }
+            for row in visibleEmojiRows.values { row.removeFromSuperview() }
+            for row in spareEmojiRows { row.removeFromSuperview() }
+            visibleEmojiRows.removeAll()
+            spareEmojiRows.removeAll()
+            for row in spareRows { row.removeFromSuperview() }
+            spareRows.removeAll()
+            header.releaseTransientButtons()
         }
 
         private var rowHeight: CGFloat {
@@ -182,6 +183,9 @@ struct ResultsTable: NSViewRepresentable {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
 
+            if old.scope != newScope {
+                TextCache.shared.clear()
+            }
             if modeChanged {
                 if newScope.columns == 1 {
                     for row in visibleEmojiRows.values { row.removeFromSuperview() }
@@ -618,6 +622,12 @@ private final class HeaderView: NSView {
         layoutLabels()
     }
 
+    func releaseTransientButtons() {
+        guard sort == nil, !buttons.isEmpty else { return }
+        for (_, button) in buttons { button.removeFromSuperview() }
+        buttons.removeAll()
+    }
+
     @objc private func sortByCPU() { onSort(.cpu) }
     @objc private func sortByMemory() { onSort(.memory) }
 }
@@ -943,7 +953,10 @@ private final class ResultRowView: NSView {
             }
             for i in 0..<chipLayers.count {
                 let hidden = i >= newChips.count
-                if chipLayers[i].isHidden != hidden { chipLayers[i].isHidden = hidden }
+                if chipLayers[i].isHidden != hidden {
+                    chipLayers[i].isHidden = hidden
+                    if hidden { chipLayers[i].contents = nil }
+                }
                 if !hidden {
                     chipLayers[i].cornerRadius = chipLines[i].fittingSize(padding: Self.chipPadding).height / 2
                 }
@@ -967,6 +980,7 @@ private final class ResultRowView: NSView {
             } else {
                 hintLine = nil
                 hintLayer?.isHidden = true
+                hintLayer?.contents = nil
             }
             needsLayout = true
             needsRender = true
@@ -1014,10 +1028,10 @@ private final class ResultRowView: NSView {
             let f = NSRect(x: edge - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
             if hintLayer.frame != f { hintLayer.frame = f }
             trailing = f.minX - 8
-            if !sourceIcon.isHidden { sourceIcon.isHidden = true }
-            if !noteLayer.isHidden { noteLayer.isHidden = true }
-            if !cpuLayer.isHidden { cpuLayer.isHidden = true }
-            if !memoryLayer.isHidden { memoryLayer.isHidden = true }
+            if !sourceIcon.isHidden { sourceIcon.isHidden = true; sourceIcon.contents = nil }
+            if !noteLayer.isHidden { noteLayer.isHidden = true; noteLayer.contents = nil }
+            if !cpuLayer.isHidden { cpuLayer.isHidden = true; cpuLayer.contents = nil }
+            if !memoryLayer.isHidden { memoryLayer.isHidden = true; memoryLayer.contents = nil }
         } else {
             if let memoryLine, let cpuLine {
                 let memSize = memoryLine.fittingSize(padding: .zero)
@@ -1030,8 +1044,8 @@ private final class ResultRowView: NSView {
                 if cpuLayer.isHidden { cpuLayer.isHidden = false }
                 trailing = edge - ProcessColumns.memoryWidth - ProcessColumns.cpuWidth
             } else {
-                if !memoryLayer.isHidden { memoryLayer.isHidden = true }
-                if !cpuLayer.isHidden { cpuLayer.isHidden = true }
+                if !memoryLayer.isHidden { memoryLayer.isHidden = true; memoryLayer.contents = nil }
+                if !cpuLayer.isHidden { cpuLayer.isHidden = true; cpuLayer.contents = nil }
             }
 
             if hasSourceIcon {
@@ -1041,6 +1055,7 @@ private final class ResultRowView: NSView {
                 trailing -= 24
             } else if !sourceIcon.isHidden {
                 sourceIcon.isHidden = true
+                sourceIcon.contents = nil
             }
 
             if let noteLine {
@@ -1051,6 +1066,7 @@ private final class ResultRowView: NSView {
                 trailing = nf.minX - 8
             } else if !noteLayer.isHidden {
                 noteLayer.isHidden = true
+                noteLayer.contents = nil
             }
         }
 
@@ -1069,6 +1085,7 @@ private final class ResultRowView: NSView {
             if nameLayer.isHidden { nameLayer.isHidden = false }
         } else if !nameLayer.isHidden {
             nameLayer.isHidden = true
+            nameLayer.contents = nil
         }
 
         if let detailLine {
@@ -1078,9 +1095,13 @@ private final class ResultRowView: NSView {
             let df = NSRect(x: detailX, y: row.midY - detailSize.height / 2, width: min(detailSize.width, avail), height: detailSize.height)
             if detailLayer.frame != df { detailLayer.frame = df }
             let hide = avail <= 0
-            if detailLayer.isHidden != hide { detailLayer.isHidden = hide }
+            if detailLayer.isHidden != hide {
+                detailLayer.isHidden = hide
+                if hide { detailLayer.contents = nil }
+            }
         } else if !detailLayer.isHidden {
             detailLayer.isHidden = true
+            detailLayer.contents = nil
         }
     }
 
@@ -1231,14 +1252,14 @@ private final class TextCache {
     )
 
     private var lines: [LineKey: TextLine] = [:]
-    private var bitmaps: [BitmapKey: (image: CGImage, bytes: Int)] = [:]
-    private var previousBitmaps: [BitmapKey: (image: CGImage, bytes: Int)] = [:]
+    private var bitmaps: [BitmapKey: (image: CGImage, bytes: Int, tick: UInt64)] = [:]
     private var bitmapBytes = 0
+    private var tick: UInt64 = 0
     private var palettes: [NSAppearance.Name: RowPalette] = [:]
     private(set) var colorGeneration = 0
 
-    /// Two-generation cache keeps hot bitmaps across typing rounds while bounding scroll footprint.
-    private static let generationByteLimit = 2_000_000
+    /// LRU byte cap keeps the typing working set hot while bounding scroll and scope footprint.
+    private static let maxBitmapBytes = 2_200_000
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -1249,7 +1270,6 @@ private final class TextCache {
             MainActor.assumeIsolated {
                 self?.palettes.removeAll()
                 self?.bitmaps.removeAll()
-                self?.previousBitmaps.removeAll()
                 self?.bitmapBytes = 0
                 self?.colorGeneration &+= 1
             }
@@ -1259,7 +1279,6 @@ private final class TextCache {
     func clear() {
         lines.removeAll()
         bitmaps.removeAll()
-        previousBitmaps.removeAll()
         bitmapBytes = 0
     }
 
@@ -1316,20 +1335,22 @@ private final class TextCache {
             truncatedWidth: isTruncated ? Int(floor(contentMax)) : 0,
             scale: Int(scale)
         )
-        if let cached = bitmaps[key] { return cached.image }
-        if let prev = previousBitmaps.removeValue(forKey: key) {
-            storeBitmap(prev.image, bytes: prev.bytes, for: key)
-            return prev.image
+        if var cached = bitmaps[key] {
+            tick &+= 1
+            cached.tick = tick
+            bitmaps[key] = cached
+            return cached.image
         }
 
         let size = line.fittingSize(padding: padding)
         let drawWidth = min(size.width, width)
         let pxW = max(1, Int(ceil(drawWidth * scale)))
         let pxH = max(1, Int(ceil(size.height * scale)))
-        let bytes = pxW * pxH * 4
+        let bytesPerRow = pxW * 4
+        let bytes = bytesPerRow * pxH
         guard let context = CGContext(
             data: nil, width: pxW, height: pxH, bitsPerComponent: 8,
-            bytesPerRow: pxW * 4, space: Self.colorSpace, bitmapInfo: Self.bitmapInfo
+            bytesPerRow: bytesPerRow, space: Self.colorSpace, bitmapInfo: Self.bitmapInfo
         ) else { return nil }
         context.scaleBy(x: scale, y: scale)
         context.setFillColor(color.cgColor)
@@ -1347,13 +1368,18 @@ private final class TextCache {
     }
 
     private func storeBitmap(_ image: CGImage, bytes: Int, for key: BitmapKey) {
-        if bitmapBytes + bytes > Self.generationByteLimit {
-            previousBitmaps = bitmaps
-            bitmaps.removeAll(keepingCapacity: true)
-            bitmapBytes = 0
-        }
-        bitmaps[key] = (image, bytes)
+        tick &+= 1
+        bitmaps[key] = (image, bytes, tick)
         bitmapBytes += bytes
+        if bitmapBytes > Self.maxBitmapBytes {
+            let target = Self.maxBitmapBytes * 3 / 4
+            let ordered = bitmaps.sorted { $0.value.tick < $1.value.tick }
+            for (oldKey, entry) in ordered {
+                guard bitmapBytes > target else { break }
+                bitmaps.removeValue(forKey: oldKey)
+                bitmapBytes -= entry.bytes
+            }
+        }
     }
 
     private static func resolve(_ color: NSColor) -> ResolvedColor {

@@ -369,7 +369,7 @@ struct SearchIndex {
             return
         }
         let query = hasApps ? FuzzyQuery(rawQuery) : FuzzyQuery("")
-        let words = hasWords ? WordCandidate.words(rawQuery) : []
+        let words = hasWords ? WordQuery(rawQuery) : WordQuery("")
         let text = textBuffer.isEmpty ? [] : Self.lowercasedTrimmedUTF8(rawQuery)
         textBuffer.withUnsafeBytes { rawBuf in
             let base = rawBuf.baseAddress

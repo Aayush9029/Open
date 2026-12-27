@@ -701,6 +701,8 @@ struct SearchCache {
     private var menu = SearchIndex(menuItems: [], aliases: [:])
     private var menuFrecency: [Double] = []
     private var menuFrecencyMult: [Double] = []
+    /// Defers building the scope's search index until the user actually types a query.
+    private var pendingMenuItems: [AppEntry]?
     private var query: String?
     private var results: [AppEntry] = []
     private var emptyResults: [AppEntry]?
@@ -745,7 +747,7 @@ struct SearchCache {
            cachedSharedVersion == sharedVersion,
            minute == newMinute {
             if query != newQuery {
-                recomputeResults(for: newQuery, menuItems: input!.menuItems)
+                recomputeResults(for: newQuery, menuItems: input!.menuItems, now: now)
             }
             return results
         }
@@ -767,23 +769,33 @@ struct SearchCache {
             base = SearchIndex(apps: new.apps, settings: new.commands + new.settings, aliases: new.aliases, hidden: new.hidden)
             hasNarrowHistory = false
         }
+        let deferMenuIndex = base.apps.isEmpty && new.aliases.isEmpty && newQuery.isEmpty && !new.menuItems.isEmpty
         if menuChanged {
-            menu = SearchIndex(menuItems: new.menuItems, aliases: new.aliases)
             lastTextNeedle = nil
             lastTextIndices = nil
             hasNarrowHistory = false
+            if deferMenuIndex {
+                menu = SearchIndex(menuItems: [], aliases: [:])
+                menuFrecency = []
+                menuFrecencyMult = []
+                pendingMenuItems = new.menuItems
+            } else {
+                pendingMenuItems = nil
+                menu = SearchIndex(menuItems: new.menuItems, aliases: new.aliases)
+            }
         }
         if baseChanged || (statsChanged && base.hasStatKeys) {
             let (f, m) = Self.frecency(base, stats: new.stats, now: now)
             baseFrecency = f
             baseFrecencyMult = m
         }
-        if menuChanged || (statsChanged && menu.hasStatKeys) {
+        if pendingMenuItems == nil, menuChanged || (statsChanged && menu.hasStatKeys) {
             let (f, m) = Self.frecency(menu, stats: new.stats, now: now)
             menuFrecency = f
             menuFrecencyMult = m
         }
-        if baseChanged || menuChanged || (statsChanged && (base.hasStatKeys || menu.hasStatKeys)) {
+        let menuHasPotentialStats = pendingMenuItems != nil && !new.stats.isEmpty
+        if baseChanged || menuChanged || (statsChanged && (base.hasStatKeys || menu.hasStatKeys || menuHasPotentialStats)) {
             input = new
             minute = newMinute
             query = nil
@@ -793,12 +805,77 @@ struct SearchCache {
             minute = newMinute
         }
         if query != newQuery {
-            recomputeResults(for: newQuery, menuItems: new.menuItems)
+            recomputeResults(for: newQuery, menuItems: new.menuItems, now: now)
         }
         return results
     }
 
-    private mutating func recomputeResults(for newQuery: String, menuItems: [AppEntry]) {
+    private mutating func materializePendingMenuIfNeeded(now: Date) {
+        guard let pending = pendingMenuItems else { return }
+        pendingMenuItems = nil
+        let aliases = input?.aliases ?? [:]
+        menu = SearchIndex(menuItems: pending, aliases: aliases)
+        if menu.hasStatKeys, let stats = input?.stats, !stats.isEmpty {
+            let (f, m) = Self.frecency(menu, stats: stats, now: now)
+            menuFrecency = f
+            menuFrecencyMult = m
+        } else {
+            menuFrecency = []
+            menuFrecencyMult = []
+        }
+    }
+
+    private mutating func recomputeResults(for newQuery: String, menuItems: [AppEntry], now: Date) {
+        if newQuery.isEmpty, let pending = pendingMenuItems, base.apps.isEmpty {
+            if let cached = emptyResults {
+                results = cached
+                query = newQuery
+                return
+            }
+            let stats = input?.stats ?? [:]
+            var hasAnyNeedsQuery = false
+            var boosted: [(index: Int, score: Double)] = []
+            if stats.isEmpty {
+                for item in pending where item.needsQuery {
+                    hasAnyNeedsQuery = true
+                    break
+                }
+            } else {
+                for (index, item) in pending.enumerated() {
+                    if item.needsQuery {
+                        hasAnyNeedsQuery = true
+                    } else if let key = item.statKey, let stat = stats[key] {
+                        let f = Frecency.score(stat: stat, now: now)
+                        if f > 0 { boosted.append((index, f)) }
+                    }
+                }
+            }
+            if !hasAnyNeedsQuery && boosted.isEmpty {
+                emptyResults = pending
+                results = pending
+            } else if boosted.isEmpty {
+                let filtered = pending.filter { !$0.needsQuery }
+                emptyResults = filtered
+                results = filtered
+            } else {
+                boosted.sort { $0.score != $1.score ? $0.score > $1.score : $0.index < $1.index }
+                let boostedSet = Set(boosted.map(\.index))
+                var out: [AppEntry] = []
+                out.reserveCapacity(pending.count)
+                for b in boosted { out.append(pending[b.index]) }
+                for (index, item) in pending.enumerated() where !item.needsQuery && !boostedSet.contains(index) {
+                    out.append(item)
+                }
+                emptyResults = out
+                results = out
+            }
+            query = newQuery
+            return
+        }
+
+        if pendingMenuItems != nil {
+            materializePendingMenuIfNeeded(now: now)
+        }
         if base.apps.isEmpty && menu.isPureText {
             if newQuery.isEmpty {
                 results = menuItems

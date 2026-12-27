@@ -499,18 +499,15 @@ struct SearchIndex {
                             @inline(__always)
                             func scoreFuzzy(_ f: FlatFuzzy, needlePtr: UnsafePointer<UInt8>?, needleCount: Int) -> Int? {
                                 if qEmpty { return 0 }
-                                if f.fallbackIndex >= 0 || needlePtr == nil {
-                                    let str = f.fallbackIndex >= 0
-                                        ? fallbackStrings[Int(f.fallbackIndex)]
-                                        : String(decoding: UnsafeBufferPointer(start: bytesBuf.baseAddress!.advanced(by: Int(f.offset)), count: Int(f.count)), as: UTF8.self)
-                                    return FuzzyMatcher.match(query: query.raw, in: str)?.score
+                                if f.fallbackIndex >= 0 {
+                                    return FuzzyMatcher.match(query: query.raw, in: fallbackStrings[Int(f.fallbackIndex)])?.score
                                 }
-                                guard (f.charMask & qMask) == qMask else { return nil }
+                                guard let needlePtr, (f.charMask & qMask) == qMask else { return nil }
                                 return FuzzyCandidate.scoreASCII(
                                     bytes: bytesBuf.baseAddress!.advanced(by: Int(f.offset)),
                                     bonus: bonusBuf.baseAddress!.advanced(by: Int(f.offset)),
                                     count: Int(f.count),
-                                    needle: needlePtr!,
+                                    needle: needlePtr,
                                     needleCount: needleCount
                                 )
                             }
@@ -589,11 +586,8 @@ struct SearchIndex {
                                             let s: Int?
                                             if qEmpty {
                                                 s = 0
-                                            } else if f.fallbackIndex >= 0 || qASCII == nil {
-                                                let str = f.fallbackIndex >= 0
-                                                    ? fallbackStrings[Int(f.fallbackIndex)]
-                                                    : String(decoding: UnsafeBufferPointer(start: bytesBuf.baseAddress!.advanced(by: Int(f.offset)), count: Int(f.count)), as: UTF8.self)
-                                                s = FuzzyMatcher.match(query: query.raw, in: str)?.score
+                                            } else if f.fallbackIndex >= 0 {
+                                                s = FuzzyMatcher.match(query: query.raw, in: fallbackStrings[Int(f.fallbackIndex)])?.score
                                             } else if (f.charMask & qMask) == qMask, let qASCII {
                                                 s = qASCII.withUnsafeBufferPointer { nb in
                                                     FuzzyCandidate.scoreASCII(
@@ -865,7 +859,9 @@ struct SearchCache {
             || !base.aliasedWordIndices.isEmpty || !menu.aliasedWordIndices.isEmpty
         let parsedQuery = needFuzzy ? FuzzyQuery(newQuery) : FuzzyQuery("")
         let needWords = !base.flatWords.isEmpty || !menu.flatWords.isEmpty
-        let parsedWords: WordQuery? = needWords ? WordQuery(newQuery) : nil
+        let minPossibleWord = min(base.minWordLength, menu.minWordLength)
+        let asciiLen = needFuzzy ? parsedQuery.ascii?.count : nil
+        let parsedWords: WordQuery? = (needWords && (asciiLen == nil || asciiLen! >= minPossibleWord)) ? WordQuery(newQuery) : nil
         let needText = !base.textMeta.isEmpty || !menu.textMeta.isEmpty
         let parsedText: [UInt8]? = needText ? SearchIndex.lowercasedTrimmedUTF8(newQuery) : nil
 

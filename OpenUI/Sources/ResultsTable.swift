@@ -55,6 +55,7 @@ struct ResultsTable: NSViewRepresentable {
         private var spareRows: [ResultRowView] = []
         private var visibleEmojiRows: [Int: EmojiRowView] = [:]
         private var spareEmojiRows: [EmojiRowView] = []
+        private var offscreenKeys: [Int] = []
         private var isSyncing = false
         private var emptyView: NSView?
         nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
@@ -253,7 +254,9 @@ struct ResultsTable: NSViewRepresentable {
             }
 
             if isGrid {
-                for key in Array(visibleEmojiRows.keys) where key < first || key >= end {
+                offscreenKeys.removeAll(keepingCapacity: true)
+                for key in visibleEmojiRows.keys where key < first || key >= end { offscreenKeys.append(key) }
+                for key in offscreenKeys {
                     if let view = visibleEmojiRows.removeValue(forKey: key) {
                         view.isHidden = true
                         spareEmojiRows.append(view)
@@ -277,7 +280,9 @@ struct ResultsTable: NSViewRepresentable {
                     }
                 }
             } else {
-                for key in Array(visibleRows.keys) where key < first || key >= end {
+                offscreenKeys.removeAll(keepingCapacity: true)
+                for key in visibleRows.keys where key < first || key >= end { offscreenKeys.append(key) }
+                for key in offscreenKeys {
                     if let view = visibleRows.removeValue(forKey: key) {
                         view.isHidden = true
                         spareRows.append(view)
@@ -466,14 +471,24 @@ private enum ProcessColumns {
 /// The section label. In the process list it also names the number columns, which sort the list.
 private final class HeaderView: NSView {
     private static let font = NSFont.preferredFont(forTextStyle: .caption1)
-    private static let labelHeight: CGFloat = 16
 
-    private let label = NSTextField(labelWithString: "")
+    private let labelLayer = CALayer()
     private let onSort: (ProcessSort) -> Void
     private var buttons: [(sort: ProcessSort, button: NSButton)] = []
+    private var titleLine: TextLine?
+    private var palette: RowPalette?
+    private var currentScale: CGFloat = 2
+
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
 
     var title = "" {
-        didSet { if title != oldValue { label.stringValue = title } }
+        didSet {
+            guard title != oldValue else { return }
+            titleLine = title.isEmpty ? nil : TextCache.shared.line(title, style: .header)
+            layoutLabels()
+            renderTitle()
+        }
     }
 
     var sort: ProcessSort? {
@@ -483,33 +498,81 @@ private final class HeaderView: NSView {
     init(onSort: @escaping (ProcessSort) -> Void) {
         self.onSort = onSort
         super.init(frame: .zero)
-        label.font = Self.font
-        label.textColor = .secondaryLabelColor
-        label.lineBreakMode = .byTruncatingTail
-        addSubview(label)
+        wantsLayer = true
+        layer?.addSublayer(labelLayer)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func accessibilityLabel() -> String? { title.isEmpty ? nil : title }
+
     override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return }
         super.setFrameSize(newSize)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         layoutLabels()
+        renderTitle()
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        palette = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        renderTitle()
+        CATransaction.commit()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? 2
+        guard scale != currentScale else { return }
+        currentScale = scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        renderTitle()
+        CATransaction.commit()
     }
 
     private func layoutLabels() {
         let edge = bounds.maxX - PanelMetrics.content
-        // Slightly low, so that the label belongs to the rows below it.
-        let y = (bounds.height - Self.labelHeight) / 2 - 2
         let columns = ProcessColumns.memoryWidth + ProcessColumns.cpuWidth
-        label.frame = NSRect(
-            x: PanelMetrics.content, y: y,
-            width: max(0, edge - PanelMetrics.content - (sort == nil ? 0 : columns)), height: Self.labelHeight
-        )
+        if let titleLine {
+            let size = titleLine.fittingSize(padding: .zero)
+            let maxWidth = max(0, edge - (PanelMetrics.content + 2) - (sort == nil ? 0 : columns))
+            let y = (bounds.height - size.height) / 2 - 1
+            let frame = NSRect(x: PanelMetrics.content + 2, y: y, width: min(size.width, maxWidth), height: size.height)
+            if labelLayer.frame != frame { labelLayer.frame = frame }
+            if labelLayer.isHidden { labelLayer.isHidden = false }
+        } else if !labelLayer.isHidden {
+            labelLayer.isHidden = true
+        }
         for (sort, button) in buttons {
             let width = sort == .cpu ? ProcessColumns.cpuWidth : ProcessColumns.memoryWidth
             button.frame = NSRect(x: edge - (sort == .cpu ? columns : width), y: -0.5, width: width, height: bounds.height)
         }
+    }
+
+    private func renderTitle() {
+        guard let titleLine, !labelLayer.isHidden else { return }
+        let p: RowPalette
+        if let cached = palette, cached.generation == TextCache.shared.colorGeneration {
+            p = cached
+        } else {
+            p = TextCache.shared.palette(for: effectiveAppearance)
+            palette = p
+        }
+        let scale = window?.backingScaleFactor ?? currentScale
+        currentScale = scale
+        let img = TextCache.shared.image(
+            text: title, line: titleLine, style: .header, color: p.headerText,
+            width: labelLayer.bounds.width, padding: .zero, scale: scale
+        )
+        if labelLayer.contentsScale != scale { labelLayer.contentsScale = scale }
+        if (labelLayer.contents as AnyObject?) !== (img as AnyObject?) { labelLayer.contents = img }
     }
 
     private func updateButtons() {
@@ -643,20 +706,20 @@ private final class EmojiCell: NSView {
                 }
                 if isHidden { isHidden = false }
                 toolTip = newItem.name
-                setAccessibilityLabel(newItem.name)
             } else {
                 icon.contents = nil
                 if !isHidden { isHidden = true }
                 toolTip = nil
-                setAccessibilityLabel(nil)
             }
         }
         if isSelected != newSelected {
             isSelected = newSelected
             layer?.backgroundColor = newSelected ? selected : normal
-            setAccessibilitySelected(newSelected)
         }
     }
+
+    override func accessibilityLabel() -> String? { item?.name }
+    override func isAccessibilitySelected() -> Bool { isSelected }
 
     func applyColors(normal: CGColor?, selected: CGColor?) {
         layer?.backgroundColor = isSelected ? selected : normal
@@ -769,6 +832,16 @@ private final class ResultRowView: NSView {
         }
     }
 
+    override func accessibilityLabel() -> String? {
+        guard let app else { return nil }
+        return [
+            app.name, detailString, cpuString.map { "CPU \($0)" },
+            memoryString.map { "Memory \($0)" }, noteString, app.source?.name,
+        ].compactMap(\.self).joined(separator: ", ")
+    }
+
+    override func isAccessibilitySelected() -> Bool { isSelected }
+
     override func accessibilityPerformPress() -> Bool {
         guard let app else { return false }
         onOpen(app)
@@ -803,14 +876,14 @@ private final class ResultRowView: NSView {
         if selectionChanged {
             isSelected = newSelected
             highlight.isHidden = !newSelected
-            setAccessibilitySelected(newSelected)
         }
 
         var needsLayout = false
         var needsRender = selectionChanged
 
         if !sameApp {
-            icon.contents = IconCache.shared.icon(for: newApp.iconURL, points: Int(PanelMetrics.iconSize))
+            let img = IconCache.shared.icon(for: newApp.iconURL, points: Int(PanelMetrics.iconSize))
+            if (icon.contents as AnyObject?) !== (img as AnyObject?) { icon.contents = img }
         }
 
         if !sameApp || promptChanged {
@@ -833,17 +906,13 @@ private final class ResultRowView: NSView {
             noteLine = n.map { cache.line($0, style: .note) }
 
             if let source = newApp.source {
-                sourceIcon.contents = IconCache.shared.icon(for: source.iconURL, points: 16)
+                let img = IconCache.shared.icon(for: source.iconURL, points: 16)
+                if (sourceIcon.contents as AnyObject?) !== (img as AnyObject?) { sourceIcon.contents = img }
                 hasSourceIcon = true
             } else if hasSourceIcon {
                 sourceIcon.contents = nil
                 hasSourceIcon = false
             }
-
-            setAccessibilityLabel([
-                newApp.name, sub, cpuString.map { "CPU \($0)" },
-                memoryString.map { "Memory \($0)" }, n, newApp.source?.name,
-            ].compactMap(\.self).joined(separator: ", "))
 
             needsLayout = true
             needsRender = true
@@ -917,9 +986,10 @@ private final class ResultRowView: NSView {
 
     private func layoutLayers() {
         let row = bounds.insetBy(dx: PanelMetrics.edge, dy: 0)
-        highlight.frame = row
+        if highlight.frame != row { highlight.frame = row }
         let iconSize = PanelMetrics.iconSize
-        icon.frame = NSRect(x: PanelMetrics.content, y: row.midY - iconSize / 2, width: iconSize, height: iconSize)
+        let iconFrame = NSRect(x: PanelMetrics.content, y: row.midY - iconSize / 2, width: iconSize, height: iconSize)
+        if icon.frame != iconFrame { icon.frame = iconFrame }
 
         let edge = bounds.maxX - PanelMetrics.content
         var trailing = edge
@@ -927,8 +997,9 @@ private final class ResultRowView: NSView {
 
         if hasHint, let hintLayer, let hintLine {
             let size = hintLine.fittingSize(padding: Self.hintPadding)
-            hintLayer.frame = NSRect(x: edge - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
-            trailing = hintLayer.frame.minX - 8
+            let f = NSRect(x: edge - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            if hintLayer.frame != f { hintLayer.frame = f }
+            trailing = f.minX - 8
             if !sourceIcon.isHidden { sourceIcon.isHidden = true }
             if !noteLayer.isHidden { noteLayer.isHidden = true }
             if !cpuLayer.isHidden { cpuLayer.isHidden = true }
@@ -936,9 +1007,11 @@ private final class ResultRowView: NSView {
         } else {
             if let memoryLine, let cpuLine {
                 let memSize = memoryLine.fittingSize(padding: .zero)
-                memoryLayer.frame = NSRect(x: edge - memSize.width, y: bounds.midY - memSize.height / 2, width: memSize.width, height: memSize.height)
+                let mf = NSRect(x: edge - memSize.width, y: bounds.midY - memSize.height / 2, width: memSize.width, height: memSize.height)
+                if memoryLayer.frame != mf { memoryLayer.frame = mf }
                 let cpuSize = cpuLine.fittingSize(padding: .zero)
-                cpuLayer.frame = NSRect(x: edge - ProcessColumns.memoryWidth - cpuSize.width, y: bounds.midY - cpuSize.height / 2, width: cpuSize.width, height: cpuSize.height)
+                let cf = NSRect(x: edge - ProcessColumns.memoryWidth - cpuSize.width, y: bounds.midY - cpuSize.height / 2, width: cpuSize.width, height: cpuSize.height)
+                if cpuLayer.frame != cf { cpuLayer.frame = cf }
                 if memoryLayer.isHidden { memoryLayer.isHidden = false }
                 if cpuLayer.isHidden { cpuLayer.isHidden = false }
                 trailing = edge - ProcessColumns.memoryWidth - ProcessColumns.cpuWidth
@@ -948,7 +1021,8 @@ private final class ResultRowView: NSView {
             }
 
             if hasSourceIcon {
-                sourceIcon.frame = NSRect(x: trailing - 16, y: row.midY - 8, width: 16, height: 16)
+                let sf = NSRect(x: trailing - 16, y: row.midY - 8, width: 16, height: 16)
+                if sourceIcon.frame != sf { sourceIcon.frame = sf }
                 if sourceIcon.isHidden { sourceIcon.isHidden = false }
                 trailing -= 24
             } else if !sourceIcon.isHidden {
@@ -957,9 +1031,10 @@ private final class ResultRowView: NSView {
 
             if let noteLine {
                 let nSize = noteLine.fittingSize(padding: .zero)
-                noteLayer.frame = NSRect(x: trailing - nSize.width, y: bounds.midY - nSize.height / 2, width: nSize.width, height: nSize.height)
+                let nf = NSRect(x: trailing - nSize.width, y: bounds.midY - nSize.height / 2, width: nSize.width, height: nSize.height)
+                if noteLayer.frame != nf { noteLayer.frame = nf }
                 if noteLayer.isHidden { noteLayer.isHidden = false }
-                trailing = noteLayer.frame.minX - 8
+                trailing = nf.minX - 8
             } else if !noteLayer.isHidden {
                 noteLayer.isHidden = true
             }
@@ -967,14 +1042,16 @@ private final class ResultRowView: NSView {
 
         for i in stride(from: chips.count - 1, through: 0, by: -1) {
             let size = chipLines[i].fittingSize(padding: Self.chipPadding)
-            chipLayers[i].frame = NSRect(x: trailing - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
-            trailing = chipLayers[i].frame.minX - 4
+            let cf = NSRect(x: trailing - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+            if chipLayers[i].frame != cf { chipLayers[i].frame = cf }
+            trailing = cf.minX - 4
         }
 
         let x = PanelMetrics.text
         if let nameLine {
             let size = nameLine.fittingSize(padding: .zero)
-            nameLayer.frame = NSRect(x: x, y: row.midY - size.height / 2, width: min(size.width, max(0, trailing - 8 - x)), height: size.height)
+            let nf = NSRect(x: x, y: row.midY - size.height / 2, width: min(size.width, max(0, trailing - 8 - x)), height: size.height)
+            if nameLayer.frame != nf { nameLayer.frame = nf }
             if nameLayer.isHidden { nameLayer.isHidden = false }
         } else if !nameLayer.isHidden {
             nameLayer.isHidden = true
@@ -984,12 +1061,18 @@ private final class ResultRowView: NSView {
             let detailSize = detailLine.fittingSize(padding: .zero)
             let detailX = nameLayer.frame.maxX + 8
             let avail = max(0, trailing - 8 - detailX)
-            detailLayer.frame = NSRect(x: detailX, y: row.midY - detailSize.height / 2, width: min(detailSize.width, avail), height: detailSize.height)
+            let df = NSRect(x: detailX, y: row.midY - detailSize.height / 2, width: min(detailSize.width, avail), height: detailSize.height)
+            if detailLayer.frame != df { detailLayer.frame = df }
             let hide = avail <= 0
             if detailLayer.isHidden != hide { detailLayer.isHidden = hide }
         } else if !detailLayer.isHidden {
             detailLayer.isHidden = true
         }
+    }
+
+    private func setLayerImage(_ layer: CALayer, _ image: CGImage?, scale: CGFloat) {
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+        if (layer.contents as AnyObject?) !== (image as AnyObject?) { layer.contents = image }
     }
 
     private func renderTexts() {
@@ -1002,61 +1085,54 @@ private final class ResultRowView: NSView {
         let secondary = isSelected ? p.secondarySelected : p.secondaryNormal
 
         if let nameString, let nameLine, !nameLayer.isHidden {
-            nameLayer.contentsScale = scale
-            nameLayer.contents = cache.image(
+            setLayerImage(nameLayer, cache.image(
                 text: nameString, line: nameLine, style: .name, color: primary,
                 width: nameLayer.bounds.width, padding: .zero, scale: scale
-            )
+            ), scale: scale)
         }
         if let detailString, let detailLine, !detailLayer.isHidden {
-            detailLayer.contentsScale = scale
-            detailLayer.contents = cache.image(
+            setLayerImage(detailLayer, cache.image(
                 text: detailString, line: detailLine, style: .detail, color: secondary,
                 width: detailLayer.bounds.width, padding: .zero, scale: scale
-            )
+            ), scale: scale)
         }
         if let noteString, let noteLine, !noteLayer.isHidden {
-            noteLayer.contentsScale = scale
-            noteLayer.contents = cache.image(
+            setLayerImage(noteLayer, cache.image(
                 text: noteString, line: noteLine, style: .note, color: secondary,
                 width: noteLayer.bounds.width, padding: .zero, scale: scale
-            )
+            ), scale: scale)
         }
         if let cpuString, let cpuLine, !cpuLayer.isHidden {
-            cpuLayer.contentsScale = scale
-            cpuLayer.contents = cache.image(
+            setLayerImage(cpuLayer, cache.image(
                 text: cpuString, line: cpuLine, style: .note, color: secondary,
                 width: cpuLayer.bounds.width, padding: .zero, scale: scale
-            )
+            ), scale: scale)
         }
         if let memoryString, let memoryLine, !memoryLayer.isHidden {
-            memoryLayer.contentsScale = scale
-            memoryLayer.contents = cache.image(
+            setLayerImage(memoryLayer, cache.image(
                 text: memoryString, line: memoryLine, style: .note, color: secondary,
                 width: memoryLayer.bounds.width, padding: .zero, scale: scale
-            )
+            ), scale: scale)
         }
         for i in 0..<chips.count {
             let layer = chipLayers[i]
-            layer.contentsScale = scale
-            layer.contents = cache.image(
+            setLayerImage(layer, cache.image(
                 text: chips[i], line: chipLines[i], style: .chip, color: secondary,
                 width: layer.bounds.width, padding: Self.chipPadding, scale: scale
-            )
+            ), scale: scale)
         }
         if let shortcutHint, let hintLine, let hintLayer, !hintLayer.isHidden {
-            hintLayer.contentsScale = scale
-            hintLayer.contents = cache.image(
+            setLayerImage(hintLayer, cache.image(
                 text: "⌘ \(shortcutHint)", line: hintLine, style: .hint, color: primary,
                 width: hintLayer.bounds.width, padding: Self.hintPadding, scale: scale
-            )
+            ), scale: scale)
         }
     }
 }
 
 @MainActor
 private enum TextStyle: UInt8, Hashable {
-    case name, detail, note, chip, hint
+    case name, detail, note, chip, hint, header
 
     var font: NSFont {
         switch self {
@@ -1065,6 +1141,7 @@ private enum TextStyle: UInt8, Hashable {
         case .note: Self.noteFont
         case .chip: Self.chipFont
         case .hint: Self.hintFont
+        case .header: Self.headerFont
         }
     }
 
@@ -1075,6 +1152,7 @@ private enum TextStyle: UInt8, Hashable {
         case .note: Self.noteAttrs
         case .chip: Self.chipAttrs
         case .hint: Self.hintAttrs
+        case .header: Self.headerAttrs
         }
     }
 
@@ -1083,6 +1161,7 @@ private enum TextStyle: UInt8, Hashable {
     private static let noteFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
     private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    private static let headerFont = NSFont.preferredFont(forTextStyle: .caption1)
 
     private static let colorKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
     private static let nameAttrs: [NSAttributedString.Key: Any] = [.font: nameFont, colorKey: true]
@@ -1090,6 +1169,7 @@ private enum TextStyle: UInt8, Hashable {
     private static let noteAttrs: [NSAttributedString.Key: Any] = [.font: noteFont, colorKey: true]
     private static let chipAttrs: [NSAttributedString.Key: Any] = [.font: chipFont, colorKey: true]
     private static let hintAttrs: [NSAttributedString.Key: Any] = [.font: hintFont, colorKey: true]
+    private static let headerAttrs: [NSAttributedString.Key: Any] = [.font: headerFont, colorKey: true]
 }
 
 private struct ResolvedColor {
@@ -1104,6 +1184,7 @@ private struct RowPalette {
     let primaryNormal: ResolvedColor
     let secondarySelected: ResolvedColor
     let secondaryNormal: ResolvedColor
+    let headerText: ResolvedColor
     let chipBgSelected: CGColor
     let chipBgNormal: CGColor
     let hintBgSelected: CGColor
@@ -1182,6 +1263,7 @@ private final class TextCache {
                 primaryNormal: Self.resolve(normalPrimary),
                 secondarySelected: Self.resolve(selectedPrimary),
                 secondaryNormal: Self.resolve(normalSecondary),
+                headerText: Self.resolve(.secondaryLabelColor),
                 chipBgSelected: selectedPrimary.withAlphaComponent(0.1).cgColor,
                 chipBgNormal: normalPrimary.withAlphaComponent(0.1).cgColor,
                 hintBgSelected: selectedPrimary.withAlphaComponent(0.16).cgColor,

@@ -7,7 +7,7 @@ public enum Command: String, Codable, CaseIterable, Sendable {
     case copyScreen, recordScreen, recordWindow, recordArea
     case toggleDarkMode, toggleDesktopIcons, keepAwake, lockScreen, startScreenSaver
     case sleepDisplays, sleep, emptyTrash, confetti
-    case emoji, clipboardHistory, symbols, loremIpsum
+    case emoji, clipboardHistory
     case killProcess, openPorts, uninstall
     case pickColor
     case imagePNG, imageJPEG, imageHEIC, imageWebP, imageAVIF
@@ -27,7 +27,6 @@ public enum Command: String, Codable, CaseIterable, Sendable {
         case .killProcess: .processes
         case .openPorts: .ports
         case .uninstall: .uninstall
-        case .symbols: .symbols
         case .ipLocation: .network
         case .schedule: .schedule
         case .petalHistory: .transcripts
@@ -139,9 +138,7 @@ public enum Command: String, Codable, CaseIterable, Sendable {
         case .petalStart: (.petal, "Start Dictation", "app:petal", "petal start recording voice transcribe")
         case .petalStop: (.petal, "Stop Dictation", "app:petal", "petal stop recording voice transcribe")
         case .openPorts: (.processes, "Open Ports", "asset:ports", "kill port manager listening localhost server tcp process")
-        case .uninstall: (.system, "Uninstall App", "symbol:xmark.app.fill#red", "delete remove application trash")
-        case .symbols: (.text, "Search SF Symbols", "asset:sf-symbols", "icons glyphs apple")
-        case .loremIpsum: (.text, "Paste Lorem Ipsum", "asset:lorem-ipsum", "placeholder dummy text paragraph")
+        case .uninstall: (.system, "Uninstall App", "symbol:xmark.app.fill#red", "delete remove application trash mole")
         case .cleanShotAll: (.cleanShot, "CleanShot All in One", "asset:cleanshot-all", "capture screenshot")
         case .cleanShotArea: (.cleanShot, "CleanShot Capture Area", "asset:cleanshot-area", "take screenshot")
         case .cleanShotPreviousArea: (.cleanShot, "CleanShot Capture Previous Area", "asset:cleanshot-previous", "take screenshot again")
@@ -166,10 +163,10 @@ public enum Command: String, Codable, CaseIterable, Sendable {
 
 /// What the panel searches.
 public enum Scope: Sendable {
-    case root, emoji, symbols, clipboard, processes, ports, uninstall, network, schedule, transcripts
+    case root, emoji, clipboard, processes, ports, uninstall, network, schedule, transcripts
 
-    /// Emoji and symbols show as a grid of squares, everything else as a list.
-    public var columns: Int { self == .emoji || self == .symbols ? 12 : 1 }
+    /// Emoji show as a grid of squares, everything else as a list.
+    public var columns: Int { self == .emoji ? 12 : 1 }
 
     public var title: String {
         switch self {
@@ -179,7 +176,6 @@ public enum Scope: Sendable {
         case .processes: "Processes"
         case .ports: "Listening Ports"
         case .uninstall: "Installed Apps"
-        case .symbols: "SF Symbols"
         case .network: "IP Location"
         case .schedule: "Today and Tomorrow"
         case .transcripts: "Transcriptions"
@@ -194,7 +190,6 @@ public enum Scope: Sendable {
         case .processes: "Search processes"
         case .ports: "Search ports and processes"
         case .uninstall: "Search apps to uninstall"
-        case .symbols: "Search symbols"
         case .network: "Enter an IP address or domain"
         case .schedule: "Search events"
         case .transcripts: "Search transcriptions"
@@ -207,7 +202,7 @@ public enum Scope: Sendable {
         case .schedule: ("No Upcoming Events", "calendar", "Nothing is scheduled for today or tomorrow. If that’s wrong, check calendar access in System Settings.")
         case .transcripts: ("No Transcriptions", "waveform", "Text you dictate with Petal will appear here.")
         case .ports: ("No Open Ports", "network", "None of your processes is listening on a port.")
-        case .root, .emoji, .symbols, .processes, .uninstall, .network: ("No Results", "magnifyingglass", "")
+        case .root, .emoji, .processes, .uninstall, .network: ("No Results", "magnifyingglass", "")
         }
     }
 }

@@ -29,7 +29,6 @@ public final class LauncherModel {
             let wasBatching = isNotifyingBatch
             isNotifyingBatch = true
             if scope == .network { updateLookup() }
-            calculation = scope == .root ? Calculator.entry(for: searchText) : nil
             searchChanged()
             isNotifyingBatch = wasBatching
             notifyObservers()
@@ -71,7 +70,6 @@ public final class LauncherModel {
     public private(set) var isScopeLoaded = false {
         didSet { if isScopeLoaded != oldValue { notifyObservers() } }
     }
-    @ObservationIgnored private var calculation: AppEntry?
     /// The address or domain that the network list shows instead of this Mac's own address.
     private var lookupHost: String?
     @ObservationIgnored private var lookup: Task<Void, Never>?
@@ -193,11 +191,6 @@ public final class LauncherModel {
     }
 
     public var filteredApps: [AppEntry] {
-        let results = searchResults
-        return calculation.map { [$0] + results } ?? results
-    }
-
-    private var searchResults: [AppEntry] {
         _ = sharedChangeToken
         refreshSharedIfNeeded()
         let now = date.now
@@ -316,15 +309,12 @@ public final class LauncherModel {
     public func confirmationPrompt(for app: AppEntry) -> String? {
         guard pendingConfirmation == app.id else { return nil }
         if case .quit? = app.item?.action { return "Return to quit · ⌥ Return to force quit" }
-        if case .trash? = app.item?.action { return "Return again to move it to the Trash" }
         return "Return again to confirm. You can’t undo this."
     }
 
     private func needsConfirmation(_ app: AppEntry) -> Bool {
-        switch app.item?.action {
-        case .quit, .trash: return true
-        default: return app.command == .emptyTrash
-        }
+        if case .quit? = app.item?.action { return true }
+        return app.command == .emptyTrash
     }
 
     /// Acts on a row and reloads its list, which stays open.
@@ -333,7 +323,6 @@ public final class LauncherModel {
         let openScope = scope
         Task { [scopeClient] in
             await scopeClient.perform(action, app.item?.processName ?? app.name)
-            if case .trash = action { await reindex() }
             try? await Task.sleep(for: .milliseconds(400))
             let items = await items(for: openScope)
             guard scope == openScope else { return }
@@ -449,25 +438,18 @@ public final class LauncherModel {
         switch scope {
         case .root: return []
         case .emoji: return await snippetClient.emoji()
-        case .symbols: return await scopeClient.symbols()
         case .clipboard: return await snippetClient.clipboard()
         case .processes:
             let items = await scopeClient.processes()
             return processSort == .cpu ? items : processSort.sorted(items)
         case .ports: return await scopeClient.ports()
-        case .uninstall: return appIndex.filter { !$0.url.path.hasPrefix("/System/") }.map(Self.uninstallEntry)
+        case .uninstall: return await scopeClient.uninstallable()
         case .transcripts: return await scopeClient.transcripts()
         case .network: return await scopeClient.network(nil)
         case .schedule:
             await calendarClient.requestAccess()
             return await calendarClient.upcoming().map(Self.entry)
         }
-    }
-
-    private static func uninstallEntry(_ app: AppEntry) -> AppEntry {
-        .item(id: "uninstall:\(app.url.path)", name: app.name, ScopeItem(
-            action: .trash(app.url), iconURL: app.url, detail: app.version.map { "Version \($0)" }
-        ))
     }
 
     /// Runs `openapp://confetti`. Any website can open such a link, so nothing else is allowed here.

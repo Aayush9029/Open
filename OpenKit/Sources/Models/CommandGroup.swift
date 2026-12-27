@@ -8,7 +8,7 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
         switch self {
         case .screenshots: "Screenshots"
         case .system: "System"
-        case .text: "Emoji, Clipboard and Text"
+        case .text: "Emoji and Clipboard"
         case .processes: "Processes and Ports"
         case .colors: "Color Picker"
         case .images: "Image Conversion"
@@ -23,7 +23,7 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
         switch self {
         case .screenshots: "Capture or record an area, a window or the screen"
         case .system: "Dark mode, desktop icons, sleep, lock, uninstall and Trash"
-        case .text: "Paste emoji, symbols, placeholder text and text you copied"
+        case .text: "Paste emoji and text you copied"
         case .processes: "Quit processes, and free the ports they use"
         case .colors: "Copy a color from anywhere on the screen"
         case .images: "Convert, scale and turn images"

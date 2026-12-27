@@ -37,7 +37,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     public let item: ScopeItem?
 
     public struct Snippet: Codable, Hashable, Sendable {
-        public enum Kind: String, Codable, Sendable { case emoji, symbol, clipboard }
+        public enum Kind: String, Codable, Sendable { case emoji, clipboard }
 
         public let kind: Kind
         public let text: String
@@ -92,10 +92,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         if let item { return item.iconURL }
         if let snippet {
             if snippet.kind == .clipboard { return Self.clipURL }
-            if snippet.kind == .emoji {
-                return URL(string: "emoji:\(snippet.text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? snippet.text)") ?? url
-            }
-            return URL(string: "glyph:\(snippet.text)") ?? url
+            return URL(string: "emoji:\(snippet.text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? snippet.text)") ?? url
         }
         return setting?.iconURL ?? url
     }

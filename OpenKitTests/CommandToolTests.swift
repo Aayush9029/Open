@@ -73,23 +73,22 @@ struct CommandToolTests {
         #expect(NetworkLookup.isHost(text) == isHost)
     }
 
-    @Test(arguments: [
-        ("12*(3+4)", 84.0), ("15% of 80", 12), ("2^3^2", 512), ("-3 + 10/4", -0.5), ("1,200 × 2", 2400), ("√16+1", 5),
-    ])
-    func calculatorSolves(text: String, result: Double) {
-        #expect(Calculator.evaluate(text) == result)
-    }
-
-    @Test(arguments: ["42", "3d", "1password", "2+", "(1+2", "1/0", "7zip", "10.0.0.1", String(repeating: "(", count: 5000)])
-    func calculatorLeavesSearchesAlone(text: String) {
-        #expect(Calculator.entry(for: text) == nil)
-    }
-
     @Test func portsBelongToTheirProcess() {
         let paths: [Int32: String] = [10: "/opt/homebrew/bin/node", 20: "/Applications/My App.app/Contents/MacOS/My App"]
         let entries = PortList.parse("p10\nn*:8080\nn[::1]:3000\nn127.0.0.1:3000\np20\nn*:443\np30\nn*:1", path: { paths[$0] })
         expectNoDifference(entries.map(\.name), [":443", ":3000", ":8080"])
         expectNoDifference(entries.map(\.item?.processName), ["My App", "node", "node"])
         #expect(entries[1].item?.action == .quit(pid: 10))
+    }
+
+    @Test func moleListKeepsItsOwnNamesAndQuotesThem() {
+        let entries = Mole.parse("""
+        [{"name": "Slack", "bundle_id": "a", "source": "Homebrew", "uninstall_name": "slack", "path": "/Applications/Slack.app", "size": "286.2MB"},
+         {"name": "Bob's", "bundle_id": "b", "source": "App", "uninstall_name": "Bob's; reboot", "path": "/Applications/Bob's.app", "size": "--"}]
+        """)
+        expectNoDifference(entries.map(\.name), ["Bob's", "Slack"])
+        expectNoDifference(entries.map(\.detail), [nil, "286.2MB"])
+        #expect(entries.last?.item?.action == .uninstall(name: "slack"))
+        #expect(Mole.script(tool: "/bin/mo", name: "Bob's; reboot").contains("'/bin/mo' uninstall -- 'Bob'\\''s; reboot'"))
     }
 }

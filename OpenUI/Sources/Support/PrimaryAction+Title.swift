@@ -22,7 +22,7 @@ extension PrimaryAction {
         case .openSetting: "Open in System Settings"
         case .run: "Run Command"
         case .quit: "Quit Process"
-        case .uninstall: "Move to Trash"
+        case .uninstall: "Uninstall with Mole"
         case .open, .join, .paste, .copy: title
         }
     }

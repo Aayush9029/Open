@@ -11,7 +11,7 @@ public extension AppEntry {
         switch item?.action {
         case .quit, .forceQuit: return .quit
         case .copy: return .copy
-        case .trash: return .uninstall
+        case .uninstall: return .uninstall
         case .open: return item?.sourceName == ScopeItem.joinTitle ? .join : .open
         case nil: return setting == nil ? .openApp : .openSetting
         }

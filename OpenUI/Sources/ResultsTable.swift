@@ -723,7 +723,7 @@ private final class EmojiCell: NSView {
         if item?.id != newItem?.id {
             item = newItem
             if let newItem {
-                drawIcon()
+                icon.contents = newItem.snippet.flatMap { IconCache.shared.emoji($0.text, points: Self.iconSize) }
                 if isHidden { isHidden = false }
                 toolTip = newItem.name
             } else {
@@ -736,21 +736,6 @@ private final class EmojiCell: NSView {
             isSelected = newSelected
             layer?.backgroundColor = newSelected ? selected : normal
         }
-    }
-
-    private func drawIcon() {
-        guard let snippet = item?.snippet else { return }
-        if snippet.kind == .symbol {
-            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            icon.contents = IconCache.shared.glyph(snippet.text, points: Self.iconSize, isDark: isDark)
-        } else {
-            icon.contents = IconCache.shared.emoji(snippet.text, points: Self.iconSize)
-        }
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        if item?.snippet?.kind == .symbol { drawIcon() }
     }
 
     override func accessibilityLabel() -> String? { item?.name }

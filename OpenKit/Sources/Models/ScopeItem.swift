@@ -5,7 +5,8 @@ public struct ScopeItem: Codable, Hashable, Sendable {
     public enum Action: Codable, Hashable, Sendable {
         case quit(pid: Int32)
         case forceQuit(pid: Int32)
-        case trash(URL)
+        /// The name that Mole uses for the app.
+        case uninstall(name: String)
         case open(URL)
         case copy(String)
     }

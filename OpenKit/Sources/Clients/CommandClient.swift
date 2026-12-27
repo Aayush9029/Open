@@ -41,10 +41,6 @@ private final class CommandRunner {
     static let shared = CommandRunner()
 
     private static let availabilityLifetime: TimeInterval = 60
-    private static let loremIpsum = """
-        Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna \
-        aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
-        """
     private var awakeAssertion: IOPMAssertionID?
     private var available: (date: Date, groups: [CommandGroup], commands: [Command])?
     private var colorSampler: NSColorSampler?
@@ -61,6 +57,7 @@ private final class CommandRunner {
         let commands = Command.allCases.filter { command in
             guard groups.contains(command.group) else { return false }
             switch command {
+            case .uninstall: return Mole.tool != nil
             case .imageWebP, .imageAVIF:
                 guard case let .convert(type)? = command.imageChange else { return false }
                 return ImageConverter.canWrite(type)
@@ -104,7 +101,6 @@ private final class CommandRunner {
         case .emptyTrash: launch("/usr/bin/osascript", "-e", "tell application \"Finder\" to empty trash")
         case .confetti: Confetti.fire()
         case .pickColor: pickColor()
-        case .loremIpsum: await SnippetInserter.insert(.init(kind: .clipboard, text: Self.loremIpsum))
         case .petalPaste: await useLastTranscription { await SnippetInserter.insert(.init(kind: .clipboard, text: $0)) }
         case .petalCopy: await useLastTranscription { HUD.copy($0) }
         default: break

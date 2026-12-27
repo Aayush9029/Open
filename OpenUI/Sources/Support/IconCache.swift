@@ -155,15 +155,6 @@ public final class IconCache {
         return image
     }
 
-    /// Drawn in the text color, so light and dark mode each have their own.
-    func glyph(_ name: String, points: Int, isDark: Bool) -> CGImage? {
-        let key = "\(points):\(isDark):\(name)" as NSString
-        if let cached = emojiCache.object(forKey: key) { return cached }
-        guard let image = Self.draw(points: points, { IconTile.drawGlyph(name, in: $0, color: isDark ? .white : .black) }) else { return nil }
-        emojiCache.setObject(image, forKey: key)
-        return image
-    }
-
     public func clearEmojiCache() {
         emojiCache.removeAllObjects()
     }

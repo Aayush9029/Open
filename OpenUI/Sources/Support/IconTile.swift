@@ -39,13 +39,6 @@ enum IconTile {
         drawEdge(tile)
     }
 
-    /// A plain symbol without a tile, for the grid of symbols.
-    static func drawGlyph(_ name: String, in bounds: NSRect, color: NSColor) {
-        let configuration = NSImage.SymbolConfiguration(pointSize: bounds.height * 0.56, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return }
-        draw(symbol, tint: color, limit: bounds.width * 0.9, in: bounds)
-    }
-
     /// Tints the shape as a whole. A palette would paint every layer and hide the details of filled symbols.
     private static func draw(_ symbol: NSImage, tint: NSColor, limit: CGFloat, in bounds: NSRect) {
         let scale = min(1, limit / max(symbol.size.width, symbol.size.height))

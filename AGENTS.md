@@ -43,3 +43,4 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - Check the clipboard every half second and no slower: of two texts copied within one interval, only the second is seen.
 - Icons of commands are set in `Command.info`: `symbol:<SF Symbol>#<color>` draws a tile (`IconTile`), and `asset:<name>` uses a picture in `OpenUI/Resources/Icons`. Those pictures come from Raycast's MIT-licensed extensions, so keep their license file there. Do not show gray tiles, a source icon that repeats the main icon, or an icon in front of copied text.
 - `openapp://confetti` is the only link that Open accepts, because any website can open one. Never add a link that changes something.
+- Uninstall App only starts Mole (`mo uninstall`) in a terminal, because Mole shows what it removes and asks first. Do not write uninstall logic here.

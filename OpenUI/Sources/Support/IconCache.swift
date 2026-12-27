@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import OpenKit
 
 /// Keeps small bitmaps per app. The workspace icon carries every representation up to 1024 px
@@ -11,17 +12,40 @@ public final class IconCache {
         let points: Int
     }
 
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    private static var emojiAttributes: [Int: CFDictionary] = [:]
+
     private var cache: [Key: CGImage] = [:]
+    private let emojiCache: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.countLimit = 100
+        return cache
+    }()
 
     /// Rendered at exactly 2x so drawing at `points` copies pixels instead of resampling.
     func icon(for url: URL, points: Int) -> CGImage? {
-        // Thousands of emoji would fill the cache, and one is quick to draw.
-        if url.scheme == "emoji" { return Self.render(url, points: points) }
+        if url.scheme == "emoji" {
+            let text = url.absoluteString.replacing("emoji:", with: "").removingPercentEncoding ?? ""
+            return emoji(text, points: points)
+        }
         let key = Key(url: url, points: points)
         if let cached = cache[key] { return cached }
         let image = autoreleasepool { Self.render(url, points: points) }
         cache[key] = image
         return image
+    }
+
+    func emoji(_ text: String, points: Int) -> CGImage? {
+        let key = "\(points):\(text)" as NSString
+        if let cached = emojiCache.object(forKey: key) { return cached }
+        guard let image = Self.renderEmoji(text, points: points) else { return nil }
+        emojiCache.setObject(image, forKey: key)
+        return image
+    }
+
+    public func clearEmojiCache() {
+        emojiCache.removeAllObjects()
     }
 
     /// Fills the cache one icon at a time, yielding between icons so input stays responsive.
@@ -33,6 +57,32 @@ public final class IconCache {
         }
         // Decoding full-size icons leaves megabytes of freed heap pages that count as our memory.
         malloc_zone_pressure_relief(nil, 0)
+    }
+
+    private static func renderEmoji(_ emoji: String, points: Int) -> CGImage? {
+        let pixels = points * 2
+        guard let context = CGContext(
+            data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+            bytesPerRow: pixels * 4, space: colorSpace, bitmapInfo: bitmapInfo
+        ) else { return nil }
+        let attributes: CFDictionary
+        if let cached = emojiAttributes[pixels] {
+            attributes = cached
+        } else {
+            let font = CTFontCreateWithName("AppleColorEmoji" as CFString, CGFloat(pixels) * 0.78, nil)
+            let dict = [kCTFontAttributeName: font] as CFDictionary
+            emojiAttributes[pixels] = dict
+            attributes = dict
+        }
+        let attrString = CFAttributedStringCreate(nil, emoji as CFString, attributes)!
+        let line = CTLineCreateWithAttributedString(attrString)
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let side = CGFloat(pixels)
+        context.textPosition = CGPoint(x: (side - width) / 2, y: (side - (ascent + descent)) / 2 + descent)
+        CTLineDraw(line, context)
+        return context.makeImage()
     }
 
     private static func render(_ url: URL, points: Int) -> CGImage? {
@@ -49,8 +99,6 @@ public final class IconCache {
         let bounds = NSRect(x: 0, y: 0, width: pixels, height: pixels)
         if url.scheme == "symbol" {
             drawSymbol(url.absoluteString.replacing("symbol:", with: ""), in: bounds)
-        } else if url.scheme == "emoji" {
-            drawEmoji(url.absoluteString.replacing("emoji:", with: "").removingPercentEncoding ?? "", in: bounds)
         } else {
             NSWorkspace.shared.icon(forFile: url.path).draw(in: bounds)
         }
@@ -79,11 +127,5 @@ public final class IconCache {
         if NSImage.responds(to: selector),
            let image = NSImage.perform(selector, with: name, with: nil)?.takeUnretainedValue() as? NSImage { return image }
         return NSImage(systemSymbolName: name.replacing(".badge.record", with: ""), accessibilityDescription: nil)
-    }
-
-    private static func drawEmoji(_ emoji: String, in bounds: NSRect) {
-        let text = NSAttributedString(string: emoji, attributes: [.font: NSFont.systemFont(ofSize: bounds.height * 0.78)])
-        let size = text.size()
-        text.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
     }
 }

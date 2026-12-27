@@ -82,6 +82,17 @@ struct LauncherModelTests {
         expectNoDifference(model.filteredApps.map(\.name), ["Cola", "Code"])
     }
 
+    @Test(arguments: [1, 5, 100])
+    func usedAppWinsAmongAppsWithTheSamePrefix(launches: Int) {
+        let model = model([app("SaaS App"), app("Safari"), app("Sample"), app("Sa")])
+        model.searchText = "sa"
+        #expect(model.filteredApps.first?.name == "Sa")
+        model.hideFromSearch(app("Sa"))
+        #expect(model.filteredApps.first?.name != "Safari")
+        setLaunches(model, ["Safari": launches])
+        #expect(model.filteredApps.first?.name == "Safari")
+    }
+
     @Test func strongMatchBeatsFrequentWeakMatch() {
         // "Code" is a prefix match; "Discord" is a scattered match launched far more often.
         let model = model([app("Code"), app("Discord")])

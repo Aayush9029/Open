@@ -126,7 +126,6 @@ struct ResultsTable: NSViewRepresentable {
                 let app = content.apps[index]
                 view.content = .init(
                     app: app,
-                    query: content.query,
                     chips: chips(for: app),
                     shortcutHint: content.showsShortcutHints ? Self.digitHint(for: index) : nil,
                     isSelected: app.id == selection
@@ -236,14 +235,12 @@ private final class HeaderCell: NSTextFieldCell {
 private final class ResultRowView: NSView {
     struct Content: Equatable {
         let app: AppEntry
-        let query: String
         let chips: [String]
         let shortcutHint: String?
         let isSelected: Bool
     }
 
     private static let nameFont = NSFont.systemFont(ofSize: 15)
-    private static let matchFont = NSFont.boldSystemFont(ofSize: 15)
     private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
 
@@ -263,7 +260,6 @@ private final class ResultRowView: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        highlight.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
         highlight.cornerRadius = 10
         highlight.isHidden = true
         [highlight, icon, name].forEach { layer?.addSublayer($0) }
@@ -313,14 +309,15 @@ private final class ResultRowView: NSView {
         if content.isSelected != old?.isSelected {
             highlight.isHidden = !content.isSelected
             setAccessibilitySelected(content.isSelected)
+            updateColors()
         }
         var needsLayout = false
         if content.app != old?.app {
             icon.contents = IconCache.shared.icon(for: content.app.url, points: 22)
             setAccessibilityLabel(content.app.name)
         }
-        if content.app.name != old?.app.name || content.query != old?.query {
-            name.text = Self.nameLine(content.app.name, query: content.query)
+        if content.app.name != old?.app.name {
+            name.text = TextLine(content.app.name, font: Self.nameFont)
             needsLayout = true
         }
         if content.chips != old?.chips ?? [] {
@@ -354,9 +351,12 @@ private final class ResultRowView: NSView {
 
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            name.color = NSColor.labelColor.cgColor
-            hint?.color = NSColor.labelColor.cgColor
-            for chip in chips { chip.color = NSColor.secondaryLabelColor.cgColor }
+            let isSelected = content?.isSelected == true
+            let primary: NSColor = isSelected ? .alternateSelectedControlTextColor : .labelColor
+            highlight.backgroundColor = NSColor.controlAccentColor.cgColor
+            name.color = primary.cgColor
+            hint?.color = primary.cgColor
+            for chip in chips { chip.color = (isSelected ? primary : .secondaryLabelColor).cgColor }
         }
     }
 
@@ -382,17 +382,6 @@ private final class ResultRowView: NSView {
     private func place(_ badge: TextLayer, trailing: CGFloat) {
         let size = badge.fittingSize
         badge.frame = NSRect(x: trailing - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
-    }
-
-    private static func nameLine(_ name: String, query: String) -> TextLine {
-        let string = NSMutableAttributedString(string: name, attributes: TextLine.attributes(nameFont))
-        if !query.isEmpty, let match = FuzzyMatcher.match(query: query, in: name) {
-            for offset in match.matchedIndices {
-                let index = name.index(name.startIndex, offsetBy: offset)
-                string.addAttribute(.font, value: matchFont, range: NSRange(index...index, in: name))
-            }
-        }
-        return TextLine(string)
     }
 }
 

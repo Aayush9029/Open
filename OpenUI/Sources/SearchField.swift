@@ -24,6 +24,7 @@ struct SearchField: NSViewRepresentable {
         field.usesSingleLineMode = true
         field.lineBreakMode = .byClipping
         field.cell?.isScrollable = true
+        field.allowsEditingTextAttributes = false
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
@@ -75,12 +76,65 @@ struct SearchField: NSViewRepresentable {
 }
 
 final class ModelTextField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { SearchFieldCell.self }
+        set {}
+    }
+
     var model: LauncherModel?
+
+    override func invalidateIntrinsicContentSize() {}
 
     /// AppKit re-runs layout when the query changes, which covers resets made by the model.
     override func layout() {
-        if let query = model?.searchText, stringValue != query { stringValue = query }
+        if let query = model?.searchText {
+            if let editor = currentEditor() as? NSTextView {
+                let current = editor.string
+                if current != query {
+                    if !current.isEmpty, !query.isEmpty {
+                        editor.string = query
+                        editor.setSelectedRange(NSRange(location: query.utf16.count, length: 0))
+                    } else {
+                        stringValue = query
+                    }
+                }
+            } else if stringValue != query {
+                stringValue = query
+            }
+        }
         if let prompt = model?.scope.prompt, placeholderString != prompt { placeholderString = prompt }
         super.layout()
+    }
+}
+
+/// Supplies a single-line field editor without Writing Tools, spell checking, or TextKit 2
+/// viewport subview churn, while keeping full IME and undo support.
+private final class SearchFieldCell: NSTextFieldCell {
+    private lazy var editor: NSTextView = {
+        let view = NSTextView()
+        view.isFieldEditor = true
+        view.isRichText = false
+        view.allowsUndo = true
+        view.usesFontPanel = false
+        view.usesRuler = false
+        view.isContinuousSpellCheckingEnabled = false
+        view.isGrammarCheckingEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticTextCompletionEnabled = false
+        view.isAutomaticDataDetectionEnabled = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.smartInsertDeleteEnabled = false
+        view.writingToolsBehavior = .none
+        view.usesAdaptiveColorMappingForDarkAppearance = false
+        // Accessing layoutManager opts into TextKit 1, avoiding per-keystroke viewport subviews.
+        _ = view.layoutManager
+        return view
+    }()
+
+    override func fieldEditor(for controlView: NSView) -> NSTextView? {
+        editor
     }
 }

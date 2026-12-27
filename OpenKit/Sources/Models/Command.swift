@@ -182,7 +182,7 @@ public enum Scope: Sendable {
     public var emptyMessage: (title: String, symbol: String, detail: String) {
         switch self {
         case .clipboard: ("No Clipboard History", "list.clipboard", "Text you copy will appear here.")
-        case .schedule: ("No Upcoming Events", "calendar", "Open needs calendar access in System Settings to show events.")
+        case .schedule: ("No Upcoming Events", "calendar", "Nothing is scheduled for today or tomorrow. If that’s wrong, check calendar access in System Settings.")
         case .transcripts: ("No Transcriptions", "waveform", "Text you dictate with Petal will appear here.")
         case .root, .emoji, .processes, .network: ("No Results", "magnifyingglass", "")
         }

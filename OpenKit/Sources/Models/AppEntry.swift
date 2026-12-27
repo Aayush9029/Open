@@ -123,6 +123,13 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         return [detail, (process.path as NSString).abbreviatingWithTildeInPath].compactMap(\.self).joined(separator: " · ")
     }
 
+    /// Shown in front of the source icon: what kind of result this is, or the time of a transcription.
+    public var note: String? {
+        if setting != nil { return "System Settings" }
+        if menuItem != nil { return "Menu Item" }
+        return snippet?.note
+    }
+
     /// Where the entry lives, shown as an icon at the end of its row. `nil` for apps themselves
     /// and for commands of the system.
     public var source: (name: String, iconURL: URL)? {

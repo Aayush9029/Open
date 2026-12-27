@@ -856,7 +856,7 @@ private final class ResultRowView: NSView {
         guard let app else { return nil }
         return [
             app.name, detailString, cpuString.map { "CPU \($0)" },
-            memoryString.map { "Memory \($0)" }, noteString, app.source?.name,
+            memoryString.map { "Memory \($0)" }, noteString, app.source?.name == noteString ? nil : app.source?.name,
         ].compactMap(\.self).joined(separator: ", ")
     }
 
@@ -921,7 +921,7 @@ private final class ResultRowView: NSView {
             memoryString = process?.memoryText
             memoryLine = memoryString.map { cache.line($0, style: .note) }
 
-            let n = newApp.snippet?.note
+            let n = newApp.note
             noteString = n
             noteLine = n.map { cache.line($0, style: .note) }
 
@@ -1129,7 +1129,7 @@ private final class ResultRowView: NSView {
         }
         if let noteString, let noteLine, !noteLayer.isHidden {
             setLayerImage(noteLayer, cache.image(
-                text: noteString, line: noteLine, style: .note, color: secondary,
+                text: noteString, line: noteLine, style: .note, color: isSelected ? p.tertiarySelected : p.tertiaryNormal,
                 width: noteLayer.bounds.width, padding: .zero, scale: scale
             ), scale: scale)
         }
@@ -1215,6 +1215,8 @@ private struct RowPalette {
     let primaryNormal: ResolvedColor
     let secondarySelected: ResolvedColor
     let secondaryNormal: ResolvedColor
+    let tertiarySelected: ResolvedColor
+    let tertiaryNormal: ResolvedColor
     let headerText: ResolvedColor
     let chipBgSelected: CGColor
     let chipBgNormal: CGColor
@@ -1292,6 +1294,8 @@ private final class TextCache {
                 primaryNormal: Self.resolve(normalPrimary),
                 secondarySelected: Self.resolve(selectedPrimary),
                 secondaryNormal: Self.resolve(normalSecondary),
+                tertiarySelected: Self.resolve(selectedPrimary.withAlphaComponent(0.75)),
+                tertiaryNormal: Self.resolve(normalPrimary.withAlphaComponent(0.45)),
                 headerText: Self.resolve(normalPrimary.withAlphaComponent(0.55)),
                 chipBgSelected: selectedPrimary.withAlphaComponent(0.1).cgColor,
                 chipBgNormal: normalPrimary.withAlphaComponent(0.1).cgColor,

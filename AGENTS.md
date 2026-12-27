@@ -45,3 +45,4 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - `openapp://confetti` is the only link that Open accepts, because any website can open one. Never add a link that changes something.
 - Uninstall App only starts Mole (`mo uninstall`) in a terminal, because Mole shows what it removes and asks first. Do not write uninstall logic here.
 - Finder and the usual folders are added to the app index by hand (`AppIndexClient`, `FolderIndexer`), because Finder is not in a scanned folder. Folders count as apps in search, usage and hiding.
+- Settings and menu items name their kind in a tertiary color before the source icon (`AppEntry.note`). Commands and apps do not, because their icon says enough.

@@ -242,9 +242,6 @@ func benchPanel(_ model: LauncherModel, rounds: Int) {
     for _ in 0..<model.filteredApps.count { model.moveSelection(by: 1); pump(0.01) }
     pump(0.3)
     report("panel: footprint, all rows seen", [footprintMB()], unit: "MB")
-    model.panelDidClose()
-    pump(0.3)
-    report("panel: footprint, after close", [footprintMB()], unit: "MB")
     window.orderOut(nil)
 }
 
@@ -638,7 +635,76 @@ func benchEmoji() async {
     window.orderOut(nil)
 }
 
-if CommandLine.arguments.contains("--clipboard") {
+@MainActor
+func benchMemory(_ model: LauncherModel) async {
+    let liveEmoji = SnippetClient.liveValue.emoji
+    let liveProcesses = ScopeClient.liveValue.processes
+    let memModel = withDependencies {
+        $0.snippetClient.emoji = liveEmoji
+        $0.scopeClient.processes = liveProcesses
+        $0.snippetClient.clipboard = {
+            (0..<2000).map { index in
+                AppEntry(
+                    id: .init(rawValue: "clip:\(index)"), name: "Clip \(index)", bundleID: nil, url: URL(string: "clip:")!, version: nil,
+                    snippet: .init(kind: .clipboard, text: "Clip \(index) " + String(repeating: "let value = Model(\(index)); ", count: 30))
+                )
+            }
+        }
+    } operation: { LauncherModel() }
+    memModel.$appIndex.withLock { $0 = model.appIndex }
+    await memModel.task()
+    memModel.$appIndex.withLock { $0 = model.appIndex }
+    memModel.show()
+    pump(0.05)
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let host = NSHostingView(rootView: PanelContentView(model: memModel, onOpenSettings: {}))
+    host.setFrameSize(NSSize(width: 760, height: 480))
+    let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    window.orderBack(nil)
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+    pump(0.3)
+    report("memory: after launch", [footprintMB()], unit: "MB")
+
+    for (name, scope) in [("emoji", Scope.emoji), ("clipboard", .clipboard), ("processes", .processes)] {
+        let i0 = instructions()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        memModel.open(scope)
+        while !memModel.isScopeLoaded { try? await Task.sleep(for: .milliseconds(1)) }
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+        let minstr = instructions() - i0
+        report("open \(name) to first list", [ms])
+        report("open \(name) to first list", [minstr], unit: "Minstr")
+        for _ in 0..<15 {
+            memModel.moveSelection(rows: 1)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+        }
+        memModel.searchText = "a"
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+    }
+    pump(0.3)
+    report("memory: after scopes open", [footprintMB()], unit: "MB")
+
+    memModel.panelDidClose()
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+    pump(0.5)
+    report("memory: after close", [footprintMB()], unit: "MB")
+    window.orderOut(nil)
+}
+
+if CommandLine.arguments.contains("--clipboard-store") {
     await benchClipboard()
     exit(0)
 }
@@ -647,6 +713,23 @@ if CommandLine.arguments.contains("--emoji") {
     exit(0)
 }
 let real = await makeModel(scanned)
+if CommandLine.arguments.contains("--memory") {
+    await benchMemory(real)
+    exit(0)
+}
+if CommandLine.arguments.contains("--clipboard") {
+    let clips = (0..<5000).map { index in
+        AppEntry(
+            id: .init(rawValue: "clip:\(index)"), name: "Clip \(index)", bundleID: nil, url: URL(string: "clip:")!, version: nil,
+            snippet: .init(kind: .clipboard, text: "Clip \(index) " + String(repeating: "let value = Model(\(index)); ", count: 30))
+        )
+    }
+    let model = withDependencies { $0.snippetClient.clipboard = { clips } } operation: { LauncherModel() }
+    model.open(.clipboard)
+    while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(1)) }
+    benchSearch("5000 clips", model, rounds: 10)
+    exit(0)
+}
 if CommandLine.arguments.contains("--menus") {
     await checkMenuScanner()
     exit(0)

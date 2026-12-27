@@ -42,7 +42,7 @@ public extension DependencyValues {
 }
 
 @MainActor
-private enum SnippetInserter {
+enum SnippetInserter {
     private static let vKey: CGKeyCode = 9
 
     static func insert(_ snippet: AppEntry.Snippet) async {

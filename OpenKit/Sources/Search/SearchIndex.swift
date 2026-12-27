@@ -42,6 +42,8 @@ struct SearchIndex {
             snippet.kind == .emoji
                 ? .words(WordCandidate(emoji: app.name, keywords: snippet.keywords))
                 : .text(Array(snippet.text.lowercased().utf8))
+        } else if let item = app.item {
+            .text(Array("\(app.name) \(item.detail ?? "")".lowercased().utf8))
         } else {
             .app(FuzzyCandidate(app.name))
         }
@@ -49,10 +51,10 @@ struct SearchIndex {
     }
 
     /// Only apps appear for an empty query; settings, commands and menu items wait until something is
-    /// typed. Snippets are searched in a list of their own, which starts out complete.
+    /// typed. The list of a scope starts out complete.
     func scored(query rawQuery: String, frecency: [Double]) -> [Scored] {
         guard !rawQuery.isEmpty else {
-            return entries.indices.filter { entries[$0].app.isApp || entries[$0].app.snippet != nil }.map { (entries[$0].app, frecency[$0], $0) }
+            return entries.indices.filter { !entries[$0].app.needsQuery }.map { (entries[$0].app, frecency[$0], $0) }
         }
         let query = FuzzyQuery(rawQuery)
         let words = WordCandidate.words(rawQuery)

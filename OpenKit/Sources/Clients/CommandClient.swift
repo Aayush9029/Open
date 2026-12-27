@@ -8,13 +8,16 @@ import IOKit.pwr_mgt
 public struct CommandClient: Sendable {
     /// Every command, titled for the present state of the Mac.
     public var list: @MainActor @Sendable () -> [AppEntry] = { [] }
+    /// Groups whose app is installed.
+    public var groups: @MainActor @Sendable () -> [CommandGroup] = { [] }
     public var run: @MainActor @Sendable (_ command: Command) async -> Void
 }
 
 extension CommandClient: DependencyKey {
     public static var liveValue: Self {
         Self(
-            list: { Command.allCases.map { $0.entry(isOn: CommandRunner.shared.isOn($0)) } },
+            list: { CommandRunner.shared.commands.map { $0.entry(isOn: CommandRunner.shared.isOn($0)) } },
+            groups: { CommandRunner.shared.groups },
             run: { await CommandRunner.shared.run($0) }
         )
     }
@@ -23,7 +26,7 @@ extension CommandClient: DependencyKey {
 extension CommandClient: TestDependencyKey {
     public static var testValue: Self { Self() }
 
-    public static var noop: Self { Self(list: { [] }, run: { _ in }) }
+    public static var noop: Self { Self(list: { [] }, groups: { [] }, run: { _ in }) }
 }
 
 public extension DependencyValues {
@@ -37,7 +40,33 @@ public extension DependencyValues {
 private final class CommandRunner {
     static let shared = CommandRunner()
 
+    private static let availabilityLifetime: TimeInterval = 60
     private var awakeAssertion: IOPMAssertionID?
+    private var available: (date: Date, groups: [CommandGroup], commands: [Command])?
+    private var colorSampler: NSColorSampler?
+
+    var groups: [CommandGroup] { availability.groups }
+    var commands: [Command] { availability.commands }
+
+    /// Kept for a minute, because the panel asks each time it opens.
+    private var availability: (date: Date, groups: [CommandGroup], commands: [Command]) {
+        if let available, -available.date.timeIntervalSinceNow < Self.availabilityLifetime { return available }
+        let groups = CommandGroup.allCases.filter { group in
+            group.requiredApp.map { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil } ?? true
+        }
+        let commands = Command.allCases.filter { command in
+            guard groups.contains(command.group) else { return false }
+            switch command {
+            case .imageWebP, .imageAVIF:
+                guard case let .convert(type)? = command.imageChange else { return false }
+                return ImageConverter.canWrite(type)
+            default: return true
+            }
+        }
+        let new = (date: Date(), groups: groups, commands: commands)
+        available = new
+        return new
+    }
 
     func isOn(_ command: Command) -> Bool {
         switch command {
@@ -48,6 +77,8 @@ private final class CommandRunner {
     }
 
     func run(_ command: Command) async {
+        if let link = command.link { return openLink(link) }
+        if let change = command.imageChange { return await ImageConverter.run(change) }
         switch command {
         // `-p` saves with the folder, format and thumbnail set in the Screenshot app.
         case .captureArea: await capture("-p", "-i", "-s")
@@ -66,9 +97,43 @@ private final class CommandRunner {
         case .startScreenSaver: open("/System/Library/CoreServices/ScreenSaverEngine.app")
         case .sleepDisplays: launch("/usr/bin/pmset", "displaysleepnow")
         case .sleep: launch("/usr/bin/pmset", "sleepnow")
-        case .emptyTrash: emptyTrash()
+        case .emptyTrash: launch("/usr/bin/osascript", "-e", "tell application \"Finder\" to empty trash")
         case .confetti: Confetti.fire()
-        case .emoji, .clipboardHistory: break
+        case .pickColor: pickColor()
+        case .petalPaste: await useLastTranscription { await SnippetInserter.insert(.init(kind: .clipboard, text: $0)) }
+        case .petalCopy: await useLastTranscription { HUD.copy($0) }
+        default: break
+        }
+    }
+
+    // MARK: Other apps
+
+    private func openLink(_ url: URL) {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        NSWorkspace.shared.open(url, configuration: configuration, completionHandler: nil)
+    }
+
+    private func useLastTranscription(_ use: (String) async -> Void) async {
+        guard let text = await Task.detached(operation: { PetalHistory().latest() }).value else {
+            return HUD.show("No transcription found", symbol: "waveform.slash")
+        }
+        await use(text)
+    }
+
+    private func pickColor() {
+        let sampler = NSColorSampler()
+        colorSampler = sampler
+        sampler.show { [weak self] color in
+            MainActor.assumeIsolated {
+                self?.colorSampler = nil
+                guard let color = color?.usingColorSpace(.sRGB) else { return }
+                let hex = [color.redComponent, color.greenComponent, color.blueComponent]
+                    .map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("#\(hex)", forType: .string)
+                HUD.show("Copied #\(hex)", symbol: "circle.fill", color: color)
+            }
         }
     }
 
@@ -139,17 +204,6 @@ private final class CommandRunner {
             "Keep Mac Awake" as CFString, &assertion
         )
         if result == kIOReturnSuccess { awakeAssertion = assertion }
-    }
-
-    private func emptyTrash() {
-        let alert = NSAlert()
-        alert.messageText = "Empty the Trash?"
-        alert.informativeText = "You can’t undo this action."
-        alert.addButton(withTitle: "Empty Trash").hasDestructiveAction = true
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate()
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        launch("/usr/bin/osascript", "-e", "tell application \"Finder\" to empty trash")
     }
 
     // MARK: Processes

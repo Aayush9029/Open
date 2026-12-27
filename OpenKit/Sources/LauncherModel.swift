@@ -16,15 +16,27 @@ public final class LauncherModel {
     @ObservationIgnored @Shared(.hasRequestedMenuAccess) private var hasRequestedMenuAccess
     @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps
 
+    @ObservationIgnored @Shared(.disabledCommandGroups) public var disabledCommandGroups: Set<String>
+    @ObservationIgnored @Shared(.hasRequestedCalendarAccess) private var hasRequestedCalendarAccess: Bool
     @ObservationIgnored @Shared(.keepsClipboardHistory) public var keepsClipboardHistory: Bool
 
     /// Updates the selection in the same transaction, so a keystroke costs one view update, not two.
     public var searchText = "" {
-        didSet { if searchText != oldValue { searchChanged() } }
+        didSet {
+            guard searchText != oldValue else { return }
+            if scope == .network { updateLookup() }
+            searchChanged()
+        }
     }
     public var selection: AppEntry? {
-        didSet { if hasSelection != (selection != nil) { hasSelection = selection != nil } }
+        didSet {
+            if hasSelection != (selection != nil) { hasSelection = selection != nil }
+            if pendingConfirmation != nil, pendingConfirmation != selection?.id { pendingConfirmation = nil }
+        }
     }
+
+    /// The entry that acts only when it is submitted a second time.
+    public private(set) var pendingConfirmation: AppEntry.ID?
 
     /// Changes only when a selection appears or disappears, for views that don't care which app it is.
     public private(set) var hasSelection = false
@@ -35,6 +47,12 @@ public final class LauncherModel {
     /// Entries of the open scope. Loaded when it opens and dropped with the panel to save memory.
     private var scopeItems: [AppEntry] = []
     public private(set) var isScopeLoaded = false
+    /// The address or domain that the network list shows instead of this Mac's own address.
+    private var lookupHost: String?
+    @ObservationIgnored private var lookup: Task<Void, Never>?
+    /// The event to show in the panel now.
+    public private(set) var nextEvent: CalendarEvent?
+    @ObservationIgnored private var eventScan: Task<Void, Never>?
     /// Commands of the app in use, read again each time the panel opens.
     public private(set) var menuItems: [AppEntry] = []
     public private(set) var canSearchMenuItems = false
@@ -45,6 +63,8 @@ public final class LauncherModel {
     @ObservationIgnored @Dependency(\.settingsIndexClient) private var settingsIndexClient
     @ObservationIgnored @Dependency(\.menuItemClient) private var menuItemClient
     @ObservationIgnored @Dependency(\.commandClient) private var commandClient
+    @ObservationIgnored @Dependency(\.scopeClient) private var scopeClient
+    @ObservationIgnored @Dependency(\.calendarClient) private var calendarClient
     @ObservationIgnored @Dependency(\.snippetClient) private var snippetClient
     @ObservationIgnored @Dependency(\.appLauncherClient) private var appLauncherClient
     @ObservationIgnored @Dependency(\.windowClient) private var windowClient
@@ -70,7 +90,7 @@ public final class LauncherModel {
     public var filteredApps: [AppEntry] {
         guard scope == .root else {
             return scopeCache.results(
-                query: searchText,
+                query: lookupHost == nil ? searchText : "",
                 input: .init(apps: [], commands: [], settings: [], menuItems: scopeItems, aliases: [:], hidden: [], stats: launchStats),
                 now: date.now
             )
@@ -107,6 +127,10 @@ public final class LauncherModel {
         if !hasRequestedMenuAccess {
             $hasRequestedMenuAccess.withLock { $0 = true }
             if !canSearchMenuItems { menuItemClient.requestAccess() }
+        }
+        if !hasRequestedCalendarAccess, !disabledCommandGroups.contains(CommandGroup.calendar.rawValue) {
+            $hasRequestedCalendarAccess.withLock { $0 = true }
+            await calendarClient.requestAccess()
         }
     }
 
@@ -154,6 +178,37 @@ public final class LauncherModel {
         submit(selection)
     }
 
+    /// Skips the confirmation that `submitSelected` asks for, and ends the process at once.
+    public func forceQuitSelected() -> Bool {
+        guard let selection, case let .quit(pid)? = selection.item?.action else { return false }
+        quit(selection, .forceQuit(pid: pid))
+        return true
+    }
+
+    /// Asks in the panel, because the system gives alerts of a background app no keyboard focus.
+    public func confirmationPrompt(for app: AppEntry) -> String? {
+        guard pendingConfirmation == app.id else { return nil }
+        if case .quit? = app.item?.action { return "Return to quit · ⌥ Return to force quit" }
+        return "Return again to confirm. You can’t undo this."
+    }
+
+    private func needsConfirmation(_ app: AppEntry) -> Bool {
+        if case .quit? = app.item?.action { return true }
+        return app.command == .emptyTrash
+    }
+
+    private func quit(_ app: AppEntry, _ action: ScopeItem.Action) {
+        pendingConfirmation = nil
+        Task { [scopeClient] in
+            await scopeClient.perform(action, app.name)
+            try? await Task.sleep(for: .milliseconds(400))
+            let items = await scopeClient.processes()
+            guard scope == .processes else { return }
+            scopeItems = items
+            if !items.contains(where: { $0.id == selection?.id }) { searchChanged() }
+        }
+    }
+
     /// The alias that caused an app to appear for the current query, if its display name didn't
     /// match — surfaced as a row subtitle so results never look arbitrary.
     public func matchedAlias(for app: AppEntry, query: String) -> String? {
@@ -162,15 +217,25 @@ public final class LauncherModel {
     }
 
     public func launch(_ app: AppEntry) {
+        if needsConfirmation(app), pendingConfirmation != app.id {
+            selection = app
+            pendingConfirmation = app.id
+            return
+        }
+        if let action = app.item?.action, case .quit = action { return quit(app, action) }
         recordLaunch(app)
         if let scope = app.command?.scope {
             open(scope)
             return
         }
-        if let command = app.command {
+        if app.command == .joinMeeting {
+            openNextMeeting()
+        } else if let command = app.command {
             Task { [commandClient] in await commandClient.run(command) }
         } else if let snippet = app.snippet {
             Task { [snippetClient] in await snippetClient.insert(snippet) }
+        } else if let item = app.item {
+            Task { [scopeClient] in await scopeClient.perform(item.action, app.name) }
         } else if app.menuItem != nil {
             Task { [menuItemClient] in await menuItemClient.perform(app.id) }
         } else {
@@ -197,6 +262,7 @@ public final class LauncherModel {
     public func show() {
         refreshCommands()
         scanMenuItems()
+        refreshNextEvent()
         windowClient.reposition()
         windowClient.show()
     }
@@ -215,13 +281,25 @@ public final class LauncherModel {
 
     public func open(_ newScope: Scope) {
         scope = newScope
+        lookupHost = nil
         scopeItems = []
         isScopeLoaded = false
         searchText = ""
         searchChanged()
-        Task { [snippetClient] in
-            let items = newScope == .emoji ? await snippetClient.emoji() : await snippetClient.clipboard()
-            guard scope == newScope, !isScopeLoaded else { return }
+        Task { [snippetClient, scopeClient, calendarClient] in
+            let items: [AppEntry]
+            switch newScope {
+            case .root: items = []
+            case .emoji: items = await snippetClient.emoji()
+            case .clipboard: items = await snippetClient.clipboard()
+            case .processes: items = await scopeClient.processes()
+            case .transcripts: items = await scopeClient.transcripts()
+            case .network: items = await scopeClient.network(nil)
+            case .schedule:
+                await calendarClient.requestAccess()
+                items = await calendarClient.upcoming().map(Self.entry)
+            }
+            guard scope == newScope, !isScopeLoaded, lookupHost == nil else { return }
             scopeItems = items
             isScopeLoaded = true
             searchChanged()
@@ -236,8 +314,97 @@ public final class LauncherModel {
         return true
     }
 
+    /// Looks up a typed address or domain, shortly after the last letter.
+    private func updateLookup() {
+        let text = searchText.trimmingCharacters(in: .whitespaces)
+        let host = NetworkLookup.isHost(text) ? text : nil
+        guard host != lookupHost else { return }
+        lookup?.cancel()
+        lookupHost = host
+        scopeItems = []
+        isScopeLoaded = false
+        lookup = Task { [scopeClient] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            let items = await scopeClient.network(host)
+            guard !Task.isCancelled, scope == .network else { return }
+            scopeItems = items
+            isScopeLoaded = true
+            searchChanged()
+        }
+    }
+
+    // MARK: Calendar
+
+    private static func entry(_ event: CalendarEvent) -> AppEntry {
+        let day = Calendar.current.isDateInToday(event.start) || event.start < .now ? "Today" : "Tomorrow"
+        let time = "\(day), \(event.start.formatted(date: .omitted, time: .shortened)) – \(event.end.formatted(date: .omitted, time: .shortened))"
+        let hasCall = event.meetingURL != nil
+        return .item(id: "event:\(event.id):\(event.start.timeIntervalSince1970)", name: event.title, ScopeItem(
+            action: .open(event.url),
+            iconURL: URL(string: hasCall ? "symbol:video.fill" : "symbol:calendar")!,
+            detail: [time, event.place].compactMap(\.self).joined(separator: " · "),
+            sourceName: hasCall ? "Join" : nil,
+            sourceURL: hasCall ? URL(string: "symbol:arrow.up.right") : nil
+        ))
+    }
+
+    private func refreshNextEvent() {
+        eventScan?.cancel()
+        guard !disabledCommandGroups.contains(CommandGroup.calendar.rawValue) else {
+            if nextEvent != nil { nextEvent = nil }
+            return
+        }
+        if let nextEvent, !nextEvent.isDue(at: date.now) { self.nextEvent = nil }
+        eventScan = Task { [calendarClient] in
+            let events = await calendarClient.upcoming()
+            var due: CalendarEvent?
+            for event in events.prefix(5) where event.start.timeIntervalSince(date.now) < Self.travelHorizon {
+                let event = event.isDue(at: date.now) ? event : await calendarClient.addTravel(event)
+                guard event.isDue(at: date.now) else { continue }
+                due = event
+                break
+            }
+            guard !Task.isCancelled else { return }
+            if nextEvent?.id != due?.id || nextEvent?.start != due?.start || nextEvent?.travel == nil { nextEvent = due }
+            guard let due, due.travel == nil else { return }
+            let complete = await calendarClient.addTravel(due)
+            if !Task.isCancelled, nextEvent != complete { nextEvent = complete }
+        }
+    }
+
+    /// Events farther away than this are not checked for travel time.
+    private static let travelHorizon: TimeInterval = 3 * 60 * 60
+
+    public func openNextEvent() {
+        guard let nextEvent else { return }
+        Task { [scopeClient] in await scopeClient.perform(.open(nextEvent.url), nextEvent.title) }
+        hide()
+    }
+
+    private func openNextMeeting() {
+        Task { [calendarClient, scopeClient] in
+            await calendarClient.requestAccess()
+            guard let event = await calendarClient.upcoming().first(where: { $0.meetingURL != nil }) else { return }
+            await scopeClient.perform(.open(event.url), event.title)
+        }
+    }
+
+    // MARK: Command groups
+
+    public var availableCommandGroups: [CommandGroup] { commandClient.groups() }
+
+    public func setCommandGroup(_ group: CommandGroup, isEnabled: Bool) {
+        $disabledCommandGroups.withLock { groups in
+            if isEnabled { groups.remove(group.rawValue) } else { groups.insert(group.rawValue) }
+        }
+        refreshCommands()
+    }
+
     private func refreshCommands() {
-        let new = commandClient.list()
+        let new = commandClient.list().filter { entry in
+            entry.command.map { !disabledCommandGroups.contains($0.group.rawValue) } ?? true
+        }
         if commands != new { commands = new }
     }
 
@@ -251,10 +418,13 @@ public final class LauncherModel {
     }
 
     private func resetSearch() {
+        if pendingConfirmation != nil { pendingConfirmation = nil }
         if scope != .root {
             scope = .root
             scopeItems = []
             isScopeLoaded = false
+            lookup?.cancel()
+            lookupHost = nil
             scopeCache = SearchCache()
         }
         if !searchText.isEmpty { searchText = "" }
@@ -303,8 +473,12 @@ public final class LauncherModel {
     /// Menu items can't be hidden: Settings could only list them while their app is in use.
     public func hideFromSearch(_ app: AppEntry) {
         guard app.menuItem == nil, let bundleID = app.bundleID else { return }
+        let index = filteredApps.firstIndex { $0.id == app.id }
         $hiddenApps.withLock { _ = $0.insert(bundleID) }
-        if selection == app { selection = filteredApps.first }
+        guard selection?.id == app.id else { return }
+        // The next result moves into the free place, so the selection stays where it was.
+        let results = filteredApps
+        selection = index.map { $0 < results.count ? results[$0] : results.last } ?? results.first
     }
 
     public func unhide(_ bundleID: String) {

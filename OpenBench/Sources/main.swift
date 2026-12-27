@@ -25,6 +25,15 @@ prepareDependencies {
     $0.menuItemClient = .noop
     $0.menuItemClient.scan = { sampleMenuItems }
     $0.commandClient.run = { _ in }
+    $0.scopeClient.perform = { _, _ in }
+    $0.calendarClient = .noop
+    $0.calendarClient.upcoming = {
+        guard CommandLine.arguments.contains("--snapshot") else { return [] }
+        return [
+            CalendarEvent(id: "1", title: "Design review", start: fixedNow + 12 * 60, end: fixedNow + 42 * 60, meetingURL: URL(string: "https://meet.google.com/abc")!),
+            CalendarEvent(id: "2", title: "Lunch", start: fixedNow + 5 * 3600, end: fixedNow + 6 * 3600, place: "Cafe"),
+        ]
+    }
     $0.snippetClient.recordClipboard = { _ in }
     $0.snippetClient.insert = { _ in }
     $0.snippetClient.clipboard = {
@@ -278,11 +287,11 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) async {
     save("7-actions")
     press("H", code: 4, modifiers: [.command, .shift])
     save("8-hidden")
-    for query in ["night", "export", "find", "wi", "dock", "capture", "record", "dark", "desktop", "sleep"] {
+    for query in ["night", "export", "find", "wi", "dock", "capture", "record", "dark", "desktop", "sleep", "image", "kill", "color"] {
         model.searchText = query
         save("6-\(query)")
     }
-    for (scope, query) in [(Scope.emoji, "lol"), (.clipboard, "model")] {
+    for (scope, query) in [(Scope.emoji, "lol"), (.clipboard, "model"), (.processes, "finder"), (.network, "toronto"), (.schedule, "lunch")] {
         model.open(scope)
         while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(5)) }
         save("9-\(scope)")

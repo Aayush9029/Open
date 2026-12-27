@@ -44,7 +44,21 @@ public extension SharedKey where Self == FileStorageKey<Set<String>>.Default {
     }
 }
 
+/// Raw values of the command groups turned off in Settings.
+public extension SharedKey where Self == FileStorageKey<Set<String>>.Default {
+    static var disabledCommandGroups: Self {
+        Self[
+            .fileStorage(.openSupportDirectory.appending(component: "disabled-commands.json")),
+            default: CommandGroup.initiallyDisabled
+        ]
+    }
+}
+
 public extension SharedKey where Self == AppStorageKey<Bool>.Default {
+    static var hasRequestedCalendarAccess: Self {
+        Self[.appStorage("has_requested_calendar_access"), default: false]
+    }
+
     static var hasLaunchedBefore: Self {
         Self[.appStorage("has_launched_before"), default: false]
     }

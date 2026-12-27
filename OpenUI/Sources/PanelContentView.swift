@@ -35,6 +35,9 @@ public struct PanelContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             actionBar
+            NextEventButton(model: model)
+                .frame(maxWidth: .infinity, alignment: .bottomLeading)
+                .padding(16)
             hiddenShortcuts
         }
         .frame(width: 760, height: 480)
@@ -149,6 +152,12 @@ public struct PanelContentView: View {
         if app.command?.scope != nil { return "Open" }
         if app.menuItem != nil || app.command != nil { return "Run Command" }
         if app.snippet != nil { return "Paste" }
+        switch app.item?.action {
+        case .quit, .forceQuit: return "Quit Process"
+        case .copy: return "Copy"
+        case .open: return "Open"
+        case nil: break
+        }
         return app.setting == nil ? "Open Application" : "Open in System Settings"
     }
 
@@ -405,6 +414,8 @@ public struct PanelContentView: View {
             }
             Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }
                 .keyboardShortcut("r", modifiers: .command)
+            Button("Open Next Event") { model.openNextEvent() }
+                .keyboardShortcut("j", modifiers: .command)
             Button("Hide from Search") {
                 guard let selection = model.selection else { return }
                 setSurface(.collapsed)
@@ -446,6 +457,38 @@ private struct OpenSelectedButton: View {
         }
         .buttonStyle(.actionBar)
         .disabled(!model.hasSelection)
+    }
+}
+
+/// The event that is about to start, with its call or the time it takes to get there.
+private struct NextEventButton: View {
+    let model: LauncherModel
+
+    var body: some View {
+        if let event = model.nextEvent, model.scope == .root {
+            Button { model.openNextEvent() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: symbol(for: event))
+                        .foregroundStyle(.tint)
+                    Text(event.title)
+                        .fontWeight(.medium)
+                    Text([event.countdown(at: .now), event.travelSummary(at: .now)].compactMap(\.self).joined(separator: " · "))
+                        .foregroundStyle(.secondary)
+                        .layoutPriority(1)
+                    if event.meetingURL != nil { Text("Join") }
+                    KeyChord("⌘", "J")
+                }
+                .lineLimit(1)
+            }
+            .buttonStyle(.actionBar)
+            .font(.callout)
+            .frame(maxWidth: 480, alignment: .leading)
+        }
+    }
+
+    private func symbol(for event: CalendarEvent) -> String {
+        if event.meetingURL != nil { return "video.fill" }
+        return event.travel.map { $0.isWalk ? "figure.walk" : "car.fill" } ?? "calendar"
     }
 }
 

@@ -13,6 +13,8 @@ import Testing
     $0.menuItemClient = .noop
     $0.commandClient = .noop
     $0.snippetClient = .noop
+    $0.scopeClient = .noop
+    $0.calendarClient = .noop
     $0.appLauncherClient = AppLauncherClient(launch: { _ in }, revealInFinder: { _ in }, isRunning: { _ in false })
 })
 struct LauncherModelTests {
@@ -35,6 +37,7 @@ struct LauncherModelTests {
         model.$launchStats.withLock { $0 = [:] }
         model.$appAliases.withLock { $0 = [:] }
         model.$hiddenApps.withLock { $0 = [] }
+        model.$disabledCommandGroups.withLock { $0 = CommandGroup.initiallyDisabled }
         return model
     }
 
@@ -220,6 +223,79 @@ struct LauncherModelTests {
         }
     }
 
+    @Test func turningOffAGroupHidesAllItsCommands() {
+        withDependencies {
+            $0.commandClient.list = { Command.allCases.map { $0.entry() } }
+        } operation: {
+            let model = model([])
+            @MainActor func names(_ query: String) -> [String] {
+                model.searchText = query
+                return model.filteredApps.map(\.name)
+            }
+            model.show()
+            expectNoDifference(names("cleanshot"), [])
+            expectNoDifference(names("paste last").first, "Paste Last Transcription")
+            model.setCommandGroup(.cleanShot, isEnabled: true)
+            model.setCommandGroup(.petal, isEnabled: false)
+            #expect(names("cleanshot").count == 10)
+            expectNoDifference(names("paste last"), [])
+        }
+    }
+
+    @Test func nextEventShowsWhenItIsTimeToLeave() async {
+        let walk = CalendarEvent(id: "walk", title: "Dentist", start: now + 50 * 60, end: now + 90 * 60, place: "Main St")
+        let call = CalendarEvent(id: "call", title: "Standup", start: now + 55 * 60, end: now + 70 * 60, meetingURL: URL(string: "https://zoom.us/j/1"))
+        for (minutes, expected) in [(45.0, "walk"), (15, nil)] as [(Double, String?)] {
+            let scans = LockIsolated(0)
+            await withDependencies {
+                $0.calendarClient.upcoming = { [walk, call] }
+                $0.calendarClient.addTravel = { event in
+                    var event = event
+                    if event.id == "walk" { event.travel = .init(duration: minutes * 60, isWalk: true) }
+                    scans.withValue { $0 += 1 }
+                    return event
+                }
+            } operation: {
+                let model = model([])
+                model.show()
+                while scans.value < (expected == nil ? 2 : 1) { await Task.yield() }
+                for _ in 0..<20 { await Task.yield() }
+                #expect(model.nextEvent?.id == expected)
+            }
+        }
+        #expect(call.isDue(at: now + 25 * 60))
+        #expect(!call.isDue(at: now + 70 * 60))
+    }
+
+    @Test func meetingLinksAreFoundInNotesButOtherLinksAreNot() {
+        #expect(MeetingLink.find(in: [nil, "Room 4", "Join: https://us02web.zoom.us/j/123?pwd=x\nDocs: https://example.com/a"])?.host() == "us02web.zoom.us")
+        #expect(MeetingLink.find(in: ["https://notzoom.us/j/1", "https://meet.google.com/"]) == nil)
+    }
+
+    @Test func quittingAProcessNeedsASecondReturn() async {
+        let performed = LockIsolated<[ScopeItem.Action]>([])
+        let item = AppEntry.item(id: "process:7", name: "node", ScopeItem(action: .quit(pid: 7), iconURL: URL(filePath: "/")))
+        let other = AppEntry.item(id: "process:8", name: "zsh", ScopeItem(action: .quit(pid: 8), iconURL: URL(filePath: "/")))
+        await withDependencies {
+            $0.scopeClient.processes = { [item, other] }
+            $0.scopeClient.perform = { action, _ in performed.withValue { $0.append(action) } }
+        } operation: {
+            let model = model([])
+            model.launch(Command.killProcess.entry())
+            while !model.isScopeLoaded { await Task.yield() }
+            model.submitSelected()
+            #expect(model.confirmationPrompt(for: item) != nil)
+            model.moveSelection(rows: 1)
+            model.moveSelection(rows: -1)
+            #expect(model.confirmationPrompt(for: item) == nil)
+            model.submitSelected()
+            #expect(performed.value.isEmpty)
+            model.submitSelected()
+            while performed.value.isEmpty { await Task.yield() }
+            expectNoDifference(performed.value, [.quit(pid: 7)])
+        }
+    }
+
     @Test func clipboardScopeKeepsCopyOrderAndLeavesNoStats() async {
         let inserted = LockIsolated<[String]>([])
         func clip(_ text: String) -> AppEntry {
@@ -364,6 +440,15 @@ struct LauncherModelTests {
         model.selection = safari
         model.hideFromSearch(safari)
         #expect(model.selection?.name == "Chrome")
+    }
+
+    @Test func hidingKeepsTheSelectionInPlace() {
+        let model = model([app("Alpha"), app("Bravo"), app("Charlie")])
+        model.selection = app("Bravo")
+        model.hideFromSearch(app("Bravo"))
+        #expect(model.selection?.name == "Charlie")
+        model.hideFromSearch(app("Charlie"))
+        #expect(model.selection?.name == "Alpha")
     }
 
     @Test func hiddenAppEntriesResolveAgainstIndexAndSortByName() {

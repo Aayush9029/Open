@@ -6,11 +6,13 @@ import SwiftUI
 public struct SettingsView: View {
     private enum SettingsTab: Hashable, CaseIterable {
         case general
+        case commands
         case hiddenApps
 
         var title: String {
             switch self {
             case .general: "General"
+            case .commands: "Commands"
             case .hiddenApps: "Hidden Apps"
             }
         }
@@ -18,6 +20,7 @@ public struct SettingsView: View {
         var symbol: String {
             switch self {
             case .general: "gearshape"
+            case .commands: "command"
             case .hiddenApps: "eye.slash"
             }
         }
@@ -25,6 +28,7 @@ public struct SettingsView: View {
         var fill: Color {
             switch self {
             case .general: .indigo
+            case .commands: .blue
             case .hiddenApps: .pink
             }
         }
@@ -74,6 +78,8 @@ public struct SettingsView: View {
         switch selectedTab {
         case .general:
             GeneralPane(model: model)
+        case .commands:
+            CommandsPane(model: model)
         case .hiddenApps:
             HiddenAppsPane(model: model)
         }
@@ -157,6 +163,37 @@ private struct GeneralPane: View {
 
             Section {
                 Button("Quit Open", role: .destructive) { NSApp.terminate(nil) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+// MARK: - Commands
+
+private struct CommandsPane: View {
+    let model: LauncherModel
+
+    var body: some View {
+        let disabled = model.disabledCommandGroups
+        Form {
+            Section {
+                ForEach(model.availableCommandGroups, id: \.self) { group in
+                    Toggle(isOn: Binding(
+                        get: { !disabled.contains(group.rawValue) },
+                        set: { model.setCommandGroup(group, isEnabled: $0) }
+                    )) {
+                        Label {
+                            Text(group.title)
+                            Text(group.summary).settingDescription()
+                        } icon: {
+                            Image(systemName: group.symbol)
+                        }
+                    }
+                }
+            } footer: {
+                Text("Petal and CleanShot X appear when they’re installed.")
+                    .settingDescription()
             }
         }
         .formStyle(.grouped)

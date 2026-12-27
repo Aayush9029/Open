@@ -33,6 +33,9 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     /// Set when the entry inserts text into the app in use.
     public let snippet: Snippet?
 
+    /// Set when the entry is a row of a list that a command opened.
+    public let item: ScopeItem?
+
     public struct Snippet: Codable, Hashable, Sendable {
         public enum Kind: String, Codable, Sendable { case emoji, clipboard }
 
@@ -57,7 +60,9 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         }
     }
 
-    public var isApp: Bool { setting == nil && menuItem == nil && command == nil && snippet == nil }
+    public var isApp: Bool { !needsQuery && snippet == nil && item == nil }
+    /// Settings, menu items and commands wait until something is typed.
+    var needsQuery: Bool { setting != nil || menuItem != nil || command != nil }
 
     /// Usage counts are kept for everything except clipboard entries, which expire within a week.
     var statKey: String? { bundleID ?? (snippet?.kind == .emoji ? id.rawValue : nil) }
@@ -80,6 +85,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     public var iconURL: URL {
         if menuItem != nil { return Self.menuIconURL }
         if let command { return URL(string: "symbol:\(command.symbol)")! }
+        if let item { return item.iconURL }
         if let snippet { return snippet.kind == .emoji ? url : Self.clipIconURL }
         return setting?.iconURL ?? url
     }
@@ -87,7 +93,6 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     public static let menuIconURL = URL(string: "symbol:filemenu.and.selection")!
     static let clipURL = URL(string: "clip:")!
     private static let clipIconURL = URL(string: "symbol:text.alignleft")!
-    private static let screenshotURL = URL(filePath: "/System/Applications/Utilities/Screenshot.app")
     private static let systemIconURL = URL(string: "symbol:gearshape.fill")!
     private static let systemSettingsURL = URL(filePath: "/System/Applications/System Settings.app")
 
@@ -96,13 +101,18 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         if let menuItem {
             return ([menuItem.path.joined(separator: " › ")] + [menuItem.shortcut].compactMap(\.self)).joined(separator: " · ")
         }
+        if let item { return item.detail }
         return setting.flatMap { $0.isPane ? nil : $0.pane }
     }
 
     /// Where the entry lives, shown at the end of its row. `nil` for apps themselves.
     public var source: (name: String, iconURL: URL)? {
         if let menuItem { return (menuItem.appName, url) }
-        if let command { return command.isScreenshot ? ("Screenshot", Self.screenshotURL) : ("System", Self.systemIconURL) }
+        if let command { return command.group.source ?? ("System", Self.systemIconURL) }
+        if let item {
+            guard let name = item.sourceName, let url = item.sourceURL else { return nil }
+            return (name, url)
+        }
         if let snippet {
             guard let name = snippet.sourceName, let url = snippet.sourceURL else { return nil }
             return (name, url)
@@ -112,7 +122,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
 
     public init(
         id: ID, name: String, bundleID: String?, url: URL, version: String?, setting: Setting? = nil, menuItem: MenuItem? = nil,
-        command: Command? = nil, snippet: Snippet? = nil
+        command: Command? = nil, snippet: Snippet? = nil, item: ScopeItem? = nil
     ) {
         self.id = id
         self.name = name
@@ -123,5 +133,6 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         self.menuItem = menuItem
         self.command = command
         self.snippet = snippet
+        self.item = item
     }
 }

@@ -26,6 +26,7 @@ struct ResultsTable: NSViewRepresentable {
         var query: String
         var scope: Scope
         var isScopeLoaded: Bool
+        var pendingConfirmation: AppEntry.ID?
         var aliases: [String: [String]]
         var showsShortcutHints: Bool
     }
@@ -80,6 +81,7 @@ struct ResultsTable: NSViewRepresentable {
                 query: model.searchText,
                 scope: model.scope,
                 isScopeLoaded: model.isScopeLoaded,
+                pendingConfirmation: model.pendingConfirmation,
                 aliases: model.appAliases,
                 showsShortcutHints: showsShortcutHints
             )
@@ -121,9 +123,11 @@ struct ResultsTable: NSViewRepresentable {
 
         @ViewBuilder private var emptyMessage: some View {
             if content.query.isEmpty {
+                let message = content.scope.emptyMessage
+                let isOff = content.scope == .clipboard && !model.keepsClipboardHistory
                 ContentUnavailableView(
-                    "No Clipboard History", systemImage: "list.clipboard",
-                    description: Text(model.keepsClipboardHistory ? "Text you copy will appear here." : "Turn on clipboard history in Settings.")
+                    message.title, systemImage: message.symbol,
+                    description: Text(isOff ? "Turn on clipboard history in Settings." : message.detail)
                 )
             } else {
                 ContentUnavailableView.search(text: content.query)
@@ -152,7 +156,8 @@ struct ResultsTable: NSViewRepresentable {
                     app: app,
                     chips: chips(for: app),
                     shortcutHint: content.showsShortcutHints ? Self.digitHint(for: index) : nil,
-                    isSelected: app.id == selection
+                    isSelected: app.id == selection,
+                    prompt: model.confirmationPrompt(for: app)
                 )
             default:
                 break
@@ -379,6 +384,7 @@ private final class ResultRowView: NSView {
         let chips: [String]
         let shortcutHint: String?
         let isSelected: Bool
+        let prompt: String?
     }
 
     private static let nameFont = NSFont.systemFont(ofSize: 15)
@@ -462,9 +468,9 @@ private final class ResultRowView: NSView {
             icon.contents = IconCache.shared.icon(for: content.app.iconURL, points: 22)
             setAccessibilityLabel([content.app.name, content.app.detail, content.app.source?.name].compactMap(\.self).joined(separator: ", "))
         }
-        if content.app != old?.app {
+        if content.app != old?.app || content.prompt != old?.prompt {
             name.text = TextLine(content.app.name, font: Self.nameFont)
-            detail.text = content.app.detail.map { TextLine($0, font: Self.detailFont) }
+            detail.text = (content.prompt ?? content.app.detail).map { TextLine($0, font: Self.detailFont) }
             let source = content.app.source
             sourceName.text = source.map { TextLine($0.name, font: Self.sourceFont) }
             sourceIcon.contents = source.flatMap { IconCache.shared.icon(for: $0.iconURL, points: 16) }
@@ -503,12 +509,14 @@ private final class ResultRowView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isSelected = content?.isSelected == true
             let primary: NSColor = isSelected ? .alternateSelectedControlTextColor : .labelColor
+            // The secondary label color fades into the glass over a dark wallpaper.
+            let secondary = isSelected ? primary : NSColor.labelColor.withAlphaComponent(0.65)
             highlight.backgroundColor = NSColor.controlAccentColor.cgColor
             name.color = primary.cgColor
             hint?.color = primary.cgColor
-            sourceName.color = (isSelected ? primary : .secondaryLabelColor).cgColor
-            detail.color = (isSelected ? primary : .secondaryLabelColor).cgColor
-            for chip in chips { chip.color = (isSelected ? primary : .secondaryLabelColor).cgColor }
+            sourceName.color = secondary.cgColor
+            detail.color = secondary.cgColor
+            for chip in chips { chip.color = secondary.cgColor }
         }
     }
 

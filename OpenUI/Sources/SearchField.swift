@@ -61,6 +61,8 @@ struct SearchField: NSViewRepresentable {
             case #selector(NSResponder.moveRight) where parent.model.scope.columns > 1:
                 moveSideways(1)
             case #selector(NSResponder.deleteBackward), #selector(NSResponder.deleteForward): parent.onDelete()
+            // Option-Return
+            case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): parent.model.forceQuitSelected()
             case #selector(NSResponder.insertNewline):
                 {
                     parent.onSubmit()

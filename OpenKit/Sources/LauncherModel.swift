@@ -141,6 +141,14 @@ public final class LauncherModel {
         observers.removeAll { $0.id == id }
     }
 
+    private func batchObservers(_ body: () -> Void) {
+        let wasBatching = isNotifyingBatch
+        isNotifyingBatch = true
+        body()
+        isNotifyingBatch = wasBatching
+        notifyObservers()
+    }
+
     private func notifyObservers() {
         guard !isNotifyingBatch, !observers.isEmpty else { return }
         for entry in observers { entry.handler() }
@@ -187,6 +195,11 @@ public final class LauncherModel {
         let now = date.now
         guard scope == .root else {
             let query = lookupHost == nil ? searchText : ""
+            if query.isEmpty {
+                if scope != .emoji || !cachedLaunchStats.keys.contains(where: { $0.hasPrefix("emoji:") }) {
+                    return scopeItems
+                }
+            }
             if let fast = scopeCache.fastResults(query: query, baseVersion: 0, menuVersion: scopeVersion, sharedVersion: sharedVersion, now: now) {
                 return fast
             }
@@ -396,12 +409,14 @@ public final class LauncherModel {
     }
 
     public func open(_ newScope: Scope) {
-        scope = newScope
-        lookupHost = nil
-        scopeItems = []
-        isScopeLoaded = false
-        searchText = ""
-        searchChanged()
+        batchObservers {
+            scope = newScope
+            lookupHost = nil
+            scopeItems = []
+            isScopeLoaded = false
+            searchText = ""
+            searchChanged()
+        }
         Task { [snippetClient, scopeClient, calendarClient] in
             let items: [AppEntry]
             switch newScope {
@@ -416,17 +431,21 @@ public final class LauncherModel {
                 items = await calendarClient.upcoming().map(Self.entry)
             }
             guard scope == newScope, !isScopeLoaded, lookupHost == nil else { return }
-            scopeItems = newScope == .processes ? processSort.sorted(items) : items
-            isScopeLoaded = true
-            searchChanged()
+            batchObservers {
+                scopeItems = newScope == .processes && processSort != .cpu ? processSort.sorted(items) : items
+                isScopeLoaded = true
+                searchChanged()
+            }
         }
     }
 
     public func sortProcesses(by sort: ProcessSort) {
         guard scope == .processes, sort != processSort else { return }
-        processSort = sort
-        scopeItems = sort.sorted(scopeItems)
-        searchChanged()
+        batchObservers {
+            processSort = sort
+            scopeItems = sort.sorted(scopeItems)
+            searchChanged()
+        }
     }
 
     public func toggleProcessSort() {
@@ -545,18 +564,20 @@ public final class LauncherModel {
     }
 
     private func resetSearch() {
-        if pendingConfirmation != nil { pendingConfirmation = nil }
-        if scope != .root {
-            scope = .root
-            scopeItems = []
-            isScopeLoaded = false
-            lookup?.cancel()
-            lookupHost = nil
-            scopeCache = SearchCache()
+        batchObservers {
+            if pendingConfirmation != nil { pendingConfirmation = nil }
+            if scope != .root {
+                scope = .root
+                scopeItems = []
+                isScopeLoaded = false
+                lookup?.cancel()
+                lookupHost = nil
+                scopeCache = SearchCache()
+            }
+            if !searchText.isEmpty { searchText = "" }
+            let first = filteredApps.first
+            if selection != first { selection = first }
         }
-        if !searchText.isEmpty { searchText = "" }
-        let first = filteredApps.first
-        if selection != first { selection = first }
     }
 
     public func reindex() async {

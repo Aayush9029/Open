@@ -43,45 +43,56 @@ struct ResultsTable: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject {
         let scrollView = ResultsScrollView()
-        private let table = ResultsTableView()
+        private let document = ResultsDocumentView()
+        private let header: HeaderView
         private let model: LauncherModel
         private var content = Content(apps: [], query: "", scope: .root, isScopeLoaded: false, aliases: [:], showsShortcutHints: false, processSort: .cpu)
         private var selection: AppEntry.ID?
         private var selectionIndex: Int?
+        private var visibleRows: [Int: ResultRowView] = [:]
+        private var spareRows: [ResultRowView] = []
+        private var visibleEmojiRows: [Int: EmojiRowView] = [:]
+        private var spareEmojiRows: [EmojiRowView] = []
+        private var isSyncing = false
         private var emptyView: NSView?
         nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
+        nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
         var showsShortcutHints = false {
             didSet { if showsShortcutHints != oldValue { scrollView.needsLayout = true } }
         }
 
+        private static let headerSlot = PanelMetrics.headerHeight + PanelMetrics.rowSpacing
+
         init(model: LauncherModel) {
             self.model = model
+            self.header = HeaderView { [model] in model.sortProcesses(by: $0) }
             super.init()
-            let column = NSTableColumn(identifier: .init("app"))
-            column.resizingMask = .autoresizingMask
-            table.addTableColumn(column)
-            table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-            table.headerView = nil
-            table.style = .plain
-            table.backgroundColor = .clear
-            table.selectionHighlightStyle = .none
-            table.intercellSpacing = NSSize(width: 0, height: PanelMetrics.rowSpacing)
-            table.refusesFirstResponder = true
-            table.dataSource = self
-            table.delegate = self
-            table.target = self
-            table.action = #selector(clicked)
-            table.doubleAction = #selector(doubleClicked)
-            table.setAccessibilityLabel("Apps")
+
+            document.wantsLayer = true
+            document.setAccessibilityRole(.list)
+            document.setAccessibilityLabel("Apps")
+            document.addSubview(header)
+            document.onClick = { [weak self] point, clicks in self?.handleClick(at: point, clicks: clicks) }
 
             scrollView.sync = { [weak self] in self?.sync() }
-            scrollView.documentView = table
+            scrollView.documentView = document
             scrollView.drawsBackground = false
             scrollView.hasVerticalScroller = false
             scrollView.automaticallyAdjustsContentInsets = false
             scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: PanelMetrics.edge, right: 0)
+            scrollView.contentView.postsBoundsChangedNotifications = true
+
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleScroll()
+                }
+            }
 
             closeObserver = NotificationCenter.default.addObserver(
                 forName: LauncherModel.panelDidCloseNotification,
@@ -97,13 +108,29 @@ struct ResultsTable: NSViewRepresentable {
 
         deinit {
             if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
         }
 
         private func drainAfterClose() {
-            // Releasing the emoji grid's recycled views returns their subviews and layers on close.
-            if content.scope.columns > 1 {
-                table.reloadData()
+            if !visibleEmojiRows.isEmpty || !spareEmojiRows.isEmpty {
+                for row in visibleEmojiRows.values { row.removeFromSuperview() }
+                for row in spareEmojiRows { row.removeFromSuperview() }
+                visibleEmojiRows.removeAll()
+                spareEmojiRows.removeAll()
             }
+        }
+
+        private var rowHeight: CGFloat {
+            content.scope.columns > 1 ? PanelMetrics.gridRowHeight : PanelMetrics.rowHeight
+        }
+
+        private var rowStep: CGFloat {
+            rowHeight + PanelMetrics.rowSpacing
+        }
+
+        private var itemRowCount: Int {
+            let columns = content.scope.columns
+            return (content.apps.count + columns - 1) / columns
         }
 
         private func sync() {
@@ -128,10 +155,13 @@ struct ResultsTable: NSViewRepresentable {
                 || old.processSort != newSort
                 || old.aliases != newAliases
             let selectionChanged = selection != newSelection
-            guard contentChanged || selectionChanged else { return }
+            let width = scrollView.contentSize.width
+            let widthChanged = width > 0 && abs(document.frame.width - width) > 0.5
+            guard contentChanged || selectionChanged || widthChanged else { return }
 
             let oldSelection = selection
             let oldSelectionIndex = selectionIndex
+            let modeChanged = old.scope.columns != newScope.columns
             content = Content(
                 apps: newApps, query: newQuery, scope: newScope, isScopeLoaded: newScopeLoaded,
                 pendingConfirmation: newPending, aliases: newAliases, showsShortcutHints: newHints, processSort: newSort
@@ -139,29 +169,138 @@ struct ResultsTable: NSViewRepresentable {
             selection = newSelection
             selectionIndex = Self.findSelectionIndex(newSelection, in: newApps, hint: appsUnchanged ? oldSelectionIndex : nil)
 
-            // Layout can run inside SwiftUI's animation group, which would animate the table's height.
-            NSAnimationContext.beginGrouping()
-            NSAnimationContext.current.duration = 0
-            NSAnimationContext.current.allowsImplicitAnimation = false
+            isSyncing = true
             CATransaction.begin()
             CATransaction.setDisableActions(true)
 
-            if old.scope.columns != newScope.columns {
-                table.reloadData()
-                configureVisibleRows()
-            } else if contentChanged {
-                if old.apps.count != newApps.count {
-                    table.noteNumberOfRowsChanged()
+            if modeChanged {
+                if newScope.columns == 1 {
+                    for row in visibleEmojiRows.values { row.removeFromSuperview() }
+                    for row in spareEmojiRows { row.removeFromSuperview() }
+                    visibleEmojiRows.removeAll()
+                    spareEmojiRows.removeAll()
+                } else {
+                    for row in visibleRows.values {
+                        row.isHidden = true
+                        spareRows.append(row)
+                    }
+                    visibleRows.removeAll(keepingCapacity: true)
                 }
-                configureVisibleRows()
+                document.setAccessibilityLabel(newScope.columns > 1 ? "Emoji" : "Apps")
+            }
+
+            updateDocumentSize(width: width)
+            let scrolled = (selectionChanged || old.query != newQuery || modeChanged) && scrollToSelection()
+
+            if contentChanged || widthChanged || modeChanged {
+                updateHeader()
+                layoutVisibleRows(forceConfigure: true)
             } else if selectionChanged {
+                if scrolled { layoutVisibleRows(forceConfigure: false) }
                 configureSelectionChange(oldIndex: oldSelectionIndex, oldID: oldSelection, newIndex: selectionIndex)
             }
-            if selectionChanged || old.query != newQuery { scrollToSelection() }
 
             CATransaction.commit()
-            NSAnimationContext.endGrouping()
+            isSyncing = false
             if newApps.isEmpty || emptyView != nil { updateEmptyView() }
+        }
+
+        private func handleScroll() {
+            guard !isSyncing, !document.isHidden else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layoutVisibleRows(forceConfigure: false)
+            CATransaction.commit()
+        }
+
+        private func updateDocumentSize(width: CGFloat) {
+            guard width > 0 else { return }
+            let rows = itemRowCount
+            let height = rows == 0 && content.apps.isEmpty
+                ? Self.headerSlot
+                : Self.headerSlot + CGFloat(rows) * rowStep
+            let newSize = NSSize(width: width, height: height)
+            if document.frame.size != newSize {
+                document.setFrameSize(newSize)
+            }
+            let headerFrame = NSRect(x: 0, y: PanelMetrics.rowSpacing / 2, width: width, height: PanelMetrics.headerHeight)
+            if header.frame != headerFrame { header.frame = headerFrame }
+        }
+
+        private func updateHeader() {
+            header.title = headerTitle
+            header.sort = content.scope == .processes ? content.processSort : nil
+        }
+
+        private func layoutVisibleRows(forceConfigure: Bool) {
+            let width = document.bounds.width
+            guard width > 0 else { return }
+            let rows = itemRowCount
+            let isGrid = content.scope.columns > 1
+            let visible = scrollView.contentView.bounds
+            let step = rowStep
+            let height = rowHeight
+            let halfGap = PanelMetrics.rowSpacing / 2
+
+            let first: Int
+            let end: Int
+            if rows == 0 {
+                first = 0
+                end = 0
+            } else {
+                first = max(0, Int(floor((visible.minY - Self.headerSlot) / step)))
+                end = min(rows, max(first, Int(ceil((visible.maxY - Self.headerSlot) / step))))
+            }
+
+            if isGrid {
+                for key in Array(visibleEmojiRows.keys) where key < first || key >= end {
+                    if let view = visibleEmojiRows.removeValue(forKey: key) {
+                        view.isHidden = true
+                        spareEmojiRows.append(view)
+                    }
+                }
+                for rowIndex in first..<end {
+                    let frame = NSRect(x: 0, y: Self.headerSlot + CGFloat(rowIndex) * step + halfGap, width: width, height: height)
+                    if let view = visibleEmojiRows[rowIndex] {
+                        if view.frame != frame { view.frame = frame }
+                        if forceConfigure { configureEmojiRow(view, itemRow: rowIndex) }
+                    } else {
+                        let view = spareEmojiRows.popLast() ?? {
+                            let row = EmojiRowView(columns: content.scope.columns) { [weak self] in self?.open($0) }
+                            document.addSubview(row)
+                            return row
+                        }()
+                        if view.frame != frame { view.frame = frame }
+                        if view.isHidden { view.isHidden = false }
+                        visibleEmojiRows[rowIndex] = view
+                        configureEmojiRow(view, itemRow: rowIndex)
+                    }
+                }
+            } else {
+                for key in Array(visibleRows.keys) where key < first || key >= end {
+                    if let view = visibleRows.removeValue(forKey: key) {
+                        view.isHidden = true
+                        spareRows.append(view)
+                    }
+                }
+                for rowIndex in first..<end {
+                    let frame = NSRect(x: 0, y: Self.headerSlot + CGFloat(rowIndex) * step + halfGap, width: width, height: height)
+                    if let view = visibleRows[rowIndex] {
+                        if view.frame != frame { view.frame = frame }
+                        if forceConfigure { configureResultRow(view, index: rowIndex) }
+                    } else {
+                        let view = spareRows.popLast() ?? {
+                            let row = ResultRowView { [weak self] in self?.open($0) }
+                            document.addSubview(row)
+                            return row
+                        }()
+                        if view.frame != frame { view.frame = frame }
+                        if view.isHidden { view.isHidden = false }
+                        visibleRows[rowIndex] = view
+                        configureResultRow(view, index: rowIndex)
+                    }
+                }
+            }
         }
 
         private static func findSelectionIndex(_ id: AppEntry.ID?, in apps: [AppEntry], hint: Int?) -> Int? {
@@ -176,29 +315,31 @@ struct ResultsTable: NSViewRepresentable {
 
         private func configureSelectionChange(oldIndex: Int?, oldID: AppEntry.ID?, newIndex: Int?) {
             let columns = content.scope.columns
-            if columns > 1, let header = table.view(atColumn: 0, row: 0, makeIfNecessary: false) {
-                configure(header, row: 0)
-            }
-            let oldRow = oldIndex.map { $0 / columns + 1 }
-            let newRow = newIndex.map { $0 / columns + 1 }
-            if let oldRow, oldRow < table.numberOfRows,
-               let view = table.view(atColumn: 0, row: oldRow, makeIfNecessary: false) {
-                configure(view, row: oldRow)
-            } else if oldID != nil {
-                configureVisibleRows()
+            if columns > 1 {
+                updateHeader()
+                let oldRow = oldIndex.map { $0 / columns }
+                let newRow = newIndex.map { $0 / columns }
+                if let oldRow, let view = visibleEmojiRows[oldRow] {
+                    configureEmojiRow(view, itemRow: oldRow)
+                }
+                if let newRow, newRow != oldRow, let view = visibleEmojiRows[newRow] {
+                    configureEmojiRow(view, itemRow: newRow)
+                }
                 return
             }
-            if let newRow, newRow != oldRow, newRow < table.numberOfRows,
-               let view = table.view(atColumn: 0, row: newRow, makeIfNecessary: false) {
-                configure(view, row: newRow)
+            if let oldIndex, let view = visibleRows[oldIndex] {
+                configureResultRow(view, index: oldIndex)
+            }
+            if let newIndex, newIndex != oldIndex, let view = visibleRows[newIndex] {
+                configureResultRow(view, index: newIndex)
             }
         }
 
         private func updateEmptyView() {
             emptyView?.removeFromSuperview()
             emptyView = nil
-            table.isHidden = content.apps.isEmpty && (content.scope == .root ? !content.query.isEmpty : content.isScopeLoaded)
-            guard table.isHidden else { return }
+            document.isHidden = content.apps.isEmpty && (content.scope == .root ? !content.query.isEmpty : content.isScopeLoaded)
+            guard document.isHidden else { return }
             let view = NSHostingView(rootView: emptyMessage
                 .padding(.horizontal, PanelMetrics.content)
                 .padding(.top, 72)
@@ -222,35 +363,22 @@ struct ResultsTable: NSViewRepresentable {
             }
         }
 
-        private func configureVisibleRows() {
-            table.enumerateAvailableRowViews { rowView, row in
-                self.configure(rowView.view(atColumn: 0) as? NSView, row: row)
-            }
+        private func configureEmojiRow(_ grid: EmojiRowView, itemRow: Int) {
+            let start = itemRow * content.scope.columns
+            let end = min(start + content.scope.columns, content.apps.count)
+            grid.show(start < end ? content.apps[start..<end] : [], selection: selection)
         }
 
-        private func configure(_ view: NSView?, row: Int) {
-            switch view {
-            case let header as HeaderView:
-                header.title = headerTitle
-                header.sort = content.scope == .processes ? content.processSort : nil
-            case let grid as EmojiRowView:
-                let start = (row - 1) * content.scope.columns
-                let end = min(start + content.scope.columns, content.apps.count)
-                grid.show(start < end ? content.apps[start..<end] : [], selection: selection)
-            case let view as ResultRowView:
-                let index = row - 1
-                guard content.apps.indices.contains(index) else { return }
-                let app = content.apps[index]
-                view.apply(
-                    app: app,
-                    chips: chips(for: app),
-                    shortcutHint: content.showsShortcutHints ? Self.digitHint(for: index) : nil,
-                    isSelected: app.id == selection,
-                    prompt: model.confirmationPrompt(for: app)
-                )
-            default:
-                break
-            }
+        private func configureResultRow(_ view: ResultRowView, index: Int) {
+            guard content.apps.indices.contains(index) else { return }
+            let app = content.apps[index]
+            view.apply(
+                app: app,
+                chips: chips(for: app),
+                shortcutHint: content.showsShortcutHints ? Self.digitHint(for: index) : nil,
+                isSelected: app.id == selection,
+                prompt: model.confirmationPrompt(for: app)
+            )
         }
 
         /// A grid has no room for names, so the header shows the selected one.
@@ -273,57 +401,34 @@ struct ResultsTable: NSViewRepresentable {
             index < 10 ? "\((index + 1) % 10)" : nil
         }
 
-        private func scrollToSelection() {
-            guard let index = selectionIndex else { return }
+        @discardableResult
+        private func scrollToSelection() -> Bool {
+            guard let index = selectionIndex else { return false }
             let clip = scrollView.contentView
-            let row = table.rect(ofRow: index / content.scope.columns + 1)
-            let limit = max(0, table.frame.height + scrollView.contentInsets.bottom - clip.bounds.height)
-            let target = NSPoint(x: 0, y: min(max(0, row.midY - clip.bounds.height / 2), limit))
-            guard target != clip.bounds.origin else { return }
+            let row = index / content.scope.columns
+            let step = rowStep
+            let rowMidY = Self.headerSlot + CGFloat(row) * step + step / 2
+            let limit = max(0, document.frame.height + scrollView.contentInsets.bottom - clip.bounds.height)
+            let target = NSPoint(x: 0, y: min(max(0, rowMidY - clip.bounds.height / 2), limit))
+            guard target != clip.bounds.origin else { return false }
             clip.setBoundsOrigin(target)
             scrollView.reflectScrolledClipView(clip)
+            return true
         }
 
-        @objc private func clicked() {
-            guard content.scope.columns == 1, let app = clickedApp else { return }
-            model.selection = app
-        }
-
-        @objc private func doubleClicked() {
-            guard let app = clickedApp else { return }
-            model.submit(app)
+        private func handleClick(at point: NSPoint, clicks: Int) {
+            guard content.scope.columns == 1, point.y >= Self.headerSlot else { return }
+            let index = Int((point.y - Self.headerSlot) / rowStep)
+            guard content.apps.indices.contains(index) else { return }
+            let app = content.apps[index]
+            if clicks >= 2 {
+                model.submit(app)
+            } else {
+                model.selection = app
+            }
         }
 
         func open(_ app: AppEntry) { model.submit(app) }
-
-        private var clickedApp: AppEntry? {
-            let index = table.clickedRow - 1
-            return content.apps.indices.contains(index) ? content.apps[index] : nil
-        }
-
-        func numberOfRows(in tableView: NSTableView) -> Int {
-            let columns = content.scope.columns
-            return (content.apps.count + columns - 1) / columns + 1
-        }
-
-        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            if row == 0 { return PanelMetrics.headerHeight }
-            return content.scope.columns > 1 ? PanelMetrics.gridRowHeight : PanelMetrics.rowHeight
-        }
-
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
-
-        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            let isGrid = content.scope.columns > 1
-            let identifier = NSUserInterfaceItemIdentifier(row == 0 ? "header" : isGrid ? "grid" : "row")
-            let view = tableView.makeView(withIdentifier: identifier, owner: nil) ?? {
-                let view: NSView = row == 0 ? HeaderView { [model] in model.sortProcesses(by: $0) } : isGrid ? EmojiRowView(columns: content.scope.columns) : ResultRowView()
-                view.identifier = identifier
-                return view
-            }()
-            configure(view, row: row)
-            return view
-        }
     }
 }
 
@@ -332,15 +437,24 @@ final class ResultsScrollView: NSScrollView {
 
     /// AppKit tracks observable reads made during layout and requests another pass when they change.
     override func layout() {
-        sync?()
         super.layout()
+        sync?()
     }
 
     override func invalidateIntrinsicContentSize() {}
 }
 
-private final class ResultsTableView: NSTableView {
+private final class ResultsDocumentView: NSView {
+    var onClick: ((NSPoint, Int) -> Void)?
+
+    override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?(convert(event.locationInWindow, from: nil), event.clickCount)
+    }
 }
 
 /// Widths of the number columns in the process list, shared by its rows and its header.
@@ -437,9 +551,13 @@ private final class EmojiRowView: NSView {
     private var normalColor: CGColor?
     private var selectedColor: CGColor?
 
-    init(columns: Int) {
-        cells = (0..<columns).map { _ in EmojiCell() }
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+
+    init(columns: Int, onOpen: @escaping (AppEntry) -> Void) {
+        cells = (0..<columns).map { _ in EmojiCell(onOpen: onOpen) }
         super.init(frame: .zero)
+        wantsLayer = true
         resolveColors()
         for cell in cells {
             cell.applyColors(normal: normalColor, selected: selectedColor)
@@ -493,10 +611,15 @@ private final class EmojiRowView: NSView {
 private final class EmojiCell: NSView {
     private static let iconSize = 38
     private let icon = CALayer()
+    private let onOpen: (AppEntry) -> Void
     private var item: AppEntry?
     private var isSelected = false
 
-    init() {
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+
+    init(onOpen: @escaping (AppEntry) -> Void) {
+        self.onOpen = onOpen
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = PanelMetrics.highlightRadius
@@ -553,9 +676,8 @@ private final class EmojiCell: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let table = enclosingScrollView?.documentView as? NSTableView,
-              let coordinator = table.delegate as? ResultsTable.Coordinator, let item else { return false }
-        coordinator.open(item)
+        guard let item else { return false }
+        onOpen(item)
         return true
     }
 }
@@ -564,6 +686,7 @@ private final class ResultRowView: NSView {
     private static let chipPadding = NSSize(width: 8, height: 3)
     private static let hintPadding = NSSize(width: 9, height: 4)
 
+    private let onOpen: (AppEntry) -> Void
     private let highlight = CALayer()
     private let icon = CALayer()
     private let nameLayer = CALayer()
@@ -598,8 +721,12 @@ private final class ResultRowView: NSView {
     private var currentScale: CGFloat = 2
     private var palette: RowPalette?
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+
+    init(onOpen: @escaping (AppEntry) -> Void) {
+        self.onOpen = onOpen
+        super.init(frame: .zero)
         wantsLayer = true
         highlight.cornerRadius = PanelMetrics.highlightRadius
         highlight.isHidden = true
@@ -643,10 +770,8 @@ private final class ResultRowView: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let table = enclosingScrollView?.documentView as? NSTableView,
-              let coordinator = table.delegate as? ResultsTable.Coordinator,
-              let app else { return false }
-        coordinator.open(app)
+        guard let app else { return false }
+        onOpen(app)
         return true
     }
 

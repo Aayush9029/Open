@@ -29,7 +29,7 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - Keep logic in `OpenKit` behind dependency clients. Views in `OpenUI` call the model only.
 - `*.xcodeproj` and `*.xcworkspace` are generated and ignored. Edit `Project.swift` and `Tuist/Package.swift`.
 - Do not commit release builds. Keep notarized output such as `build-release/` out of git.
-- The search field and results list are AppKit views that observe the model in `layout()`. Keep typing and arrow keys out of the SwiftUI graph, and do not read `searchText` or `selection` in `PanelContentView.body`.
+- The search field and results list are AppKit views that update directly from the model (`LauncherModel.addObserver`). The list recycles a fixed pool of rows and draws cached text images, so it has no `NSTableView`. After a change there, test real typing, undo, paste, input methods and scrolling, because the unit tests cannot see them. Keep typing and arrow keys out of the SwiftUI graph, and do not read `searchText` or `selection` in `PanelContentView.body`.
 - System Settings results come from the `searchTerms` files inside Apple's Settings extensions (`SettingsIndexClient`). Add a missing keyword to `extraKeywords`. Keep word-start matching for settings, because fuzzy matches would bury apps.
 - Take panel spacing from `PanelMetrics`. Its heights make the list end on a whole row above the bottom buttons, so check `OpenBench --snapshot` pictures (`--light` for light mode) after a change.
 - Views that need the kind of the selection read `primaryAction`, which changes much less often than `selection`.

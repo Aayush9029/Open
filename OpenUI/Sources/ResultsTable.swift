@@ -57,12 +57,14 @@ struct ResultsTable: NSViewRepresentable {
         private var visibleEmojiRows: [Int: EmojiRowView] = [:]
         private var spareEmojiRows: [EmojiRowView] = []
         private var offscreenKeys: [Int] = []
+        private var contentHeight: CGFloat = 0
         private var isSyncing = false
         private var emptyView: NSView?
         nonisolated(unsafe) private var closeObserver: NSObjectProtocol?
         nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
+        private var modelObserverID: Int?
         var showsShortcutHints = false {
-            didSet { if showsShortcutHints != oldValue { scrollView.needsLayout = true } }
+            didSet { if showsShortcutHints != oldValue { sync() } }
         }
 
         private static let headerSlot = PanelMetrics.headerHeight + PanelMetrics.rowSpacing
@@ -78,13 +80,15 @@ struct ResultsTable: NSViewRepresentable {
             document.addSubview(header)
             document.onClick = { [weak self] point, clicks in self?.handleClick(at: point, clicks: clicks) }
 
-            scrollView.sync = { [weak self] in self?.sync() }
+            scrollView.onResize = { [weak self] in self?.sync() }
             scrollView.documentView = document
             scrollView.drawsBackground = false
             scrollView.hasVerticalScroller = false
             scrollView.automaticallyAdjustsContentInsets = false
             scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: PanelMetrics.edge, right: 0)
             scrollView.contentView.postsBoundsChangedNotifications = true
+
+            modelObserverID = model.addObserver { [weak self] in self?.sync() }
 
             boundsObserver = NotificationCenter.default.addObserver(
                 forName: NSView.boundsDidChangeNotification,
@@ -108,7 +112,8 @@ struct ResultsTable: NSViewRepresentable {
             }
         }
 
-        deinit {
+        isolated deinit {
+            if let modelObserverID { model.removeObserver(modelObserverID) }
             if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
         }
@@ -158,7 +163,7 @@ struct ResultsTable: NSViewRepresentable {
                 || old.processSort != newSort
                 || aliasesChanged
             let selectionChanged = selection != newSelection
-            let width = scrollView.contentSize.width
+            let width = scrollView.contentSize.width > 0 ? scrollView.contentSize.width : scrollView.bounds.width
             let widthChanged = width > 0 && abs(document.frame.width - width) > 0.5
             guard contentChanged || selectionChanged || widthChanged else { return }
 
@@ -220,10 +225,11 @@ struct ResultsTable: NSViewRepresentable {
         private func updateDocumentSize(width: CGFloat) {
             guard width > 0 else { return }
             let rows = itemRowCount
-            let height = rows == 0 && content.apps.isEmpty
+            contentHeight = rows == 0 && content.apps.isEmpty
                 ? Self.headerSlot
                 : Self.headerSlot + CGFloat(rows) * rowStep
-            let newSize = NSSize(width: width, height: height)
+            let frameHeight = max(scrollView.contentView.bounds.height, contentHeight)
+            let newSize = NSSize(width: width, height: frameHeight)
             if document.frame.size != newSize {
                 document.setFrameSize(newSize)
             }
@@ -416,7 +422,7 @@ struct ResultsTable: NSViewRepresentable {
             let row = index / content.scope.columns
             let step = rowStep
             let rowMidY = Self.headerSlot + CGFloat(row) * step + step / 2
-            let limit = max(0, document.frame.height + scrollView.contentInsets.bottom - clip.bounds.height)
+            let limit = max(0, contentHeight + scrollView.contentInsets.bottom - clip.bounds.height)
             let target = NSPoint(x: 0, y: min(max(0, rowMidY - clip.bounds.height / 2), limit))
             guard target != clip.bounds.origin else { return false }
             clip.setBoundsOrigin(target)
@@ -441,17 +447,17 @@ struct ResultsTable: NSViewRepresentable {
 }
 
 final class ResultsScrollView: NSScrollView {
-    var sync: (() -> Void)?
+    var onResize: (() -> Void)?
 
-    /// AppKit tracks observable reads made during layout and requests another pass when they change.
-    override func layout() {
-        if contentSize.width > 0 {
-            sync?()
-            super.layout()
-        } else {
-            super.layout()
-            sync?()
-        }
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return }
+        super.setFrameSize(newSize)
+        if window != nil { onResize?() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onResize?() }
     }
 
     override func invalidateIntrinsicContentSize() {}

@@ -15,7 +15,7 @@ struct SearchField: NSViewRepresentable {
 
     func makeNSView(context: Context) -> ModelTextField {
         let field = ModelTextField()
-        field.model = model
+        field.attach(model: model)
         field.delegate = context.coordinator
         field.font = .systemFont(ofSize: 24)
         field.promptText = model.scope.prompt
@@ -93,10 +93,22 @@ final class ModelTextField: NSTextField {
     ]
 
     var model: LauncherModel?
+    private var modelObserverID: Int?
     private let placeholderLayer = CALayer()
     private var placeholderCache: [String: (image: CGImage, size: NSSize)] = [:]
     private var cachedAppearance: NSAppearance.Name?
     private var cachedScale: CGFloat = 0
+
+    func attach(model: LauncherModel) {
+        if let oldModel = self.model, let id = modelObserverID { oldModel.removeObserver(id) }
+        self.model = model
+        modelObserverID = model.addObserver { [weak self] in self?.syncFromModel() }
+        syncFromModel()
+    }
+
+    isolated deinit {
+        if let model, let id = modelObserverID { model.removeObserver(id) }
+    }
 
     var promptText = "" {
         didSet {
@@ -154,8 +166,7 @@ final class ModelTextField: NSTextField {
         }
     }
 
-    /// AppKit re-runs layout when the query changes, which covers resets made by the model.
-    override func layout() {
+    func syncFromModel() {
         if let query = model?.searchText {
             if let editor = currentEditor() as? NSTextView {
                 if editor.string != query {
@@ -171,7 +182,6 @@ final class ModelTextField: NSTextField {
         if let prompt = model?.scope.prompt, promptText != prompt {
             promptText = prompt
         }
-        super.layout()
     }
 
     private func renderPlaceholder() {

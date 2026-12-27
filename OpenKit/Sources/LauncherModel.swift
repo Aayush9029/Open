@@ -26,8 +26,12 @@ public final class LauncherModel {
     public var searchText = "" {
         didSet {
             guard searchText != oldValue else { return }
+            let wasBatching = isNotifyingBatch
+            isNotifyingBatch = true
             if scope == .network { updateLookup() }
             searchChanged()
+            isNotifyingBatch = wasBatching
+            notifyObservers()
         }
     }
     public var selection: AppEntry? {
@@ -35,28 +39,37 @@ public final class LauncherModel {
             let action = selection?.primaryAction
             if primaryAction != action { primaryAction = action }
             if pendingConfirmation != nil, pendingConfirmation != selection?.id { pendingConfirmation = nil }
+            notifyObservers()
         }
     }
 
     /// The entry that acts only when it is submitted a second time.
-    public private(set) var pendingConfirmation: AppEntry.ID?
+    public private(set) var pendingConfirmation: AppEntry.ID? {
+        didSet { if pendingConfirmation != oldValue { notifyObservers() } }
+    }
 
     /// What Return does now. Changes much less often than the selection, for views that don't care which app it is.
     public private(set) var primaryAction: PrimaryAction?
-    public private(set) var processSort = ProcessSort.cpu
+    public private(set) var processSort = ProcessSort.cpu {
+        didSet { if processSort != oldValue { notifyObservers() } }
+    }
     public var isReindexing = false
     public private(set) var settingsIndex: [AppEntry] = [] {
-        didSet { baseVersion &+= 1 }
+        didSet { baseVersion &+= 1; notifyObservers() }
     }
     public private(set) var commands: [AppEntry] = [] {
-        didSet { baseVersion &+= 1 }
+        didSet { baseVersion &+= 1; notifyObservers() }
     }
-    public private(set) var scope = Scope.root
+    public private(set) var scope = Scope.root {
+        didSet { if scope != oldValue { notifyObservers() } }
+    }
     /// Entries of the open scope. Loaded when it opens and dropped with the panel to save memory.
     private var scopeItems: [AppEntry] = [] {
-        didSet { scopeVersion &+= 1 }
+        didSet { scopeVersion &+= 1; notifyObservers() }
     }
-    public private(set) var isScopeLoaded = false
+    public private(set) var isScopeLoaded = false {
+        didSet { if isScopeLoaded != oldValue { notifyObservers() } }
+    }
     /// The address or domain that the network list shows instead of this Mac's own address.
     private var lookupHost: String?
     @ObservationIgnored private var lookup: Task<Void, Never>?
@@ -65,7 +78,7 @@ public final class LauncherModel {
     @ObservationIgnored private var eventScan: Task<Void, Never>?
     /// Commands of the app in use, read again each time the panel opens.
     public private(set) var menuItems: [AppEntry] = [] {
-        didSet { menuVersion &+= 1 }
+        didSet { menuVersion &+= 1; notifyObservers() }
     }
     public private(set) var canSearchMenuItems = false
     @ObservationIgnored private var menuScan: Task<Void, Never>?
@@ -108,7 +121,30 @@ public final class LauncherModel {
     @ObservationIgnored private var baseVersion = 0
     @ObservationIgnored private var menuVersion = 0
     @ObservationIgnored private var scopeVersion = 0
-    private var sharedChangeToken = 0
+    @ObservationIgnored private var isNotifyingBatch = false
+    @ObservationIgnored private var nextObserverID = 0
+    @ObservationIgnored private var observers: [(id: Int, handler: @MainActor () -> Void)] = []
+    private var sharedChangeToken = 0 {
+        didSet { notifyObservers() }
+    }
+
+    /// Registers a synchronous AppKit observer so typing and arrow keys update the search field
+    /// and results list without marking ancestor `NSHostingView` dirty for layout.
+    public func addObserver(_ handler: @escaping @MainActor () -> Void) -> Int {
+        nextObserverID &+= 1
+        let id = nextObserverID
+        observers.append((id, handler))
+        return id
+    }
+
+    public func removeObserver(_ id: Int) {
+        observers.removeAll { $0.id == id }
+    }
+
+    private func notifyObservers() {
+        guard !isNotifyingBatch, !observers.isEmpty else { return }
+        for entry in observers { entry.handler() }
+    }
 
     public var aliasesVersion: Int {
         _ = sharedChangeToken

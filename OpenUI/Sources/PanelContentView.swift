@@ -154,17 +154,19 @@ public struct PanelContentView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 4)
 
-                ActionRow("Open Application", systemImage: "arrow.up.forward.app", action: {
+                ActionRow(app.setting == nil ? "Open Application" : "Open in System Settings", systemImage: "arrow.up.forward.app", action: {
                     setSurface(.collapsed)
                     model.submit(app)
                 }) {
                     KeyCap(symbol: "return")
                 }
-                ActionRow("Reveal in Finder", systemImage: "folder", action: {
-                    setSurface(.collapsed)
-                    model.revealInFinder(app)
-                }) {
-                    KeyChord("⌘", "R")
+                if app.setting == nil {
+                    ActionRow("Reveal in Finder", systemImage: "folder", action: {
+                        setSurface(.collapsed)
+                        model.revealInFinder(app)
+                    }) {
+                        KeyChord("⌘", "R")
+                    }
                 }
                 ActionRow("Aliases", systemImage: "character.cursor.ibeam", action: {
                     setSurface(.aliases)
@@ -420,7 +422,7 @@ private struct OpenSelectedButton: View {
     var body: some View {
         Button { model.submitSelected() } label: {
             HStack(spacing: 6) {
-                Text("Open Application")
+                Text("Open")
                 KeyCap(symbol: "return")
             }
         }

@@ -177,7 +177,7 @@ private struct HiddenAppCell: View {
     var body: some View {
         Button(action: unhide) {
             VStack(spacing: 8) {
-                AppIconView(url: app.url)
+                AppIconView(url: app.iconURL)
                     .frame(width: 48, height: 48)
                     .grayscale(hovering ? 0 : 1)
                     .opacity(hovering ? 1 : 0.7)

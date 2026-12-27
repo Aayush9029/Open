@@ -15,6 +15,10 @@ extension AppLauncherClient: DependencyKey {
         Self(
             launch: { app in
                 await MainActor.run {
+                    if app.setting != nil {
+                        NSWorkspace.shared.open(app.url)
+                        return
+                    }
                     if let bundleID = app.bundleID,
                        let existing = NSRunningApplication
                            .runningApplications(withBundleIdentifier: bundleID).first {

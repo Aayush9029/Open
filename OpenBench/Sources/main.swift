@@ -12,6 +12,9 @@ prepareDependencies {
     $0.defaultAppStorage = UserDefaults(suiteName: "art.aayush.OpenBench.\(getpid())")!
     $0.date = .constant(fixedNow)
     $0.windowClient = .testValue
+    $0.loginItemClient = .testValue
+    $0.loginItemClient.isEnabled = { false }
+    if CommandLine.arguments.contains("--no-settings") { $0.settingsIndexClient.scan = { [] } }
 }
 
 func report(_ name: String, _ samples: [Double], unit: String = "ms") {
@@ -60,8 +63,10 @@ func pump(_ seconds: Double) {
 }
 
 @MainActor
-func makeModel(_ entries: IdentifiedArrayOf<AppEntry>) -> LauncherModel {
+func makeModel(_ entries: IdentifiedArrayOf<AppEntry>) async -> LauncherModel {
     let model = LauncherModel()
+    model.$appIndex.withLock { $0 = entries }
+    await model.task()
     model.$appIndex.withLock { $0 = entries }
     model.$launchStats.withLock { stats in
         stats = [:]
@@ -237,6 +242,10 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) {
     for _ in 0..<4 { press("\u{7F}", code: 51) }
     for _ in 0..<15 { press("\u{F701}", code: 125) }
     save("5-scrolled")
+    for query in ["display", "night shift", "dark mode", "dock"] {
+        model.searchText = query
+        save("6-\(query)")
+    }
 }
 
 let indexer = AppIndexClient.liveValue
@@ -259,7 +268,15 @@ for copy in 1...(1000 / max(1, scanned.count)) {
     }
 }
 
-let real = makeModel(scanned)
+let real = await makeModel(scanned)
+if let flag = CommandLine.arguments.firstIndex(of: "--query") {
+    for query in CommandLine.arguments.dropFirst(flag + 1) {
+        real.searchText = query
+        let top = real.filteredApps.prefix(4).map { app in app.setting.map { "\(app.name) (\($0.pane))" } ?? app.name }
+        print("\(query): \(real.filteredApps.count) results: \(top.joined(separator: " | "))")
+    }
+    exit(0)
+}
 if let flag = CommandLine.arguments.firstIndex(of: "--snapshot"), CommandLine.arguments.count > flag + 1 {
     snapshotPanel(real, to: CommandLine.arguments[flag + 1])
     exit(0)
@@ -272,7 +289,7 @@ print("digest real: \(digest(real))")
 benchSearch("real", real, rounds: 40)
 benchPanel(real, rounds: 4)
 
-let big = makeModel(large)
+let big = await makeModel(large)
 print("digest \(large.count): \(digest(big))")
 benchSearch("\(large.count) apps", big, rounds: 8)
 exit(0)

@@ -6,20 +6,26 @@ import IdentifiedCollections
 struct SearchIndex {
     struct Entry {
         let app: AppEntry
-        let name: FuzzyCandidate
+        let name: Name
         let aliases: [FuzzyCandidate]
+    }
+
+    enum Name {
+        case app(FuzzyCandidate)
+        case setting(SettingCandidate)
     }
 
     let entries: [Entry]
 
-    init(apps: IdentifiedArrayOf<AppEntry>, aliases: [String: [String]], hidden: Set<String>) {
-        entries = apps
+    init(apps: IdentifiedArrayOf<AppEntry>, settings: [AppEntry], aliases: [String: [String]], hidden: Set<String>) {
+        entries = (Array(apps) + settings)
             .filter { app in app.bundleID.map { !hidden.contains($0) } ?? true }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             .map { app in
                 Entry(
                     app: app,
-                    name: FuzzyCandidate(app.name),
+                    name: app.setting.map { .setting(SettingCandidate(name: app.name, setting: $0)) }
+                        ?? .app(FuzzyCandidate(app.name)),
                     aliases: (app.bundleID.flatMap { aliases[$0] } ?? []).map(FuzzyCandidate.init)
                 )
             }
@@ -27,20 +33,24 @@ struct SearchIndex {
 
     func ranked(query rawQuery: String, frecency: [Double]) -> [AppEntry] {
         guard !rawQuery.isEmpty else {
-            return order(entries.indices.map { ($0, frecency[$0]) })
+            return order(entries.indices.filter { entries[$0].app.setting == nil }.map { ($0, frecency[$0]) })
         }
         let query = FuzzyQuery(rawQuery)
+        let words = SettingCandidate.words(rawQuery)
         var scored: [(index: Int, score: Double)] = []
         scored.reserveCapacity(entries.count)
         for (index, entry) in entries.enumerated() {
-            guard let fuzzy = Self.bestScore(for: entry, query: query) else { continue }
+            guard let fuzzy = Self.bestScore(for: entry, query: query, words: words) else { continue }
             scored.append((index, LauncherModel.rankedScore(fuzzy: fuzzy, frecency: frecency[index])))
         }
         return order(scored)
     }
 
-    private static func bestScore(for entry: Entry, query: FuzzyQuery) -> Int? {
-        var best = entry.name.score(query)
+    private static func bestScore(for entry: Entry, query: FuzzyQuery, words: [UInt8]) -> Int? {
+        var best = switch entry.name {
+        case let .app(name): name.score(query)
+        case let .setting(setting): setting.score(words)
+        }
         for alias in entry.aliases {
             guard let score = alias.score(query) else { continue }
             best = max(best ?? Int.min, score + LauncherModel.aliasBonus)
@@ -60,6 +70,7 @@ struct SearchIndex {
 struct SearchCache {
     private struct IndexKey: Equatable {
         let apps: IdentifiedArrayOf<AppEntry>
+        let settings: [AppEntry]
         let aliases: [String: [String]]
         let hidden: Set<String>
     }
@@ -70,7 +81,7 @@ struct SearchCache {
     }
 
     private var indexKey: IndexKey?
-    private var index = SearchIndex(apps: [], aliases: [:], hidden: [])
+    private var index = SearchIndex(apps: [], settings: [], aliases: [:], hidden: [])
     private var frecencyKey: FrecencyKey?
     private var frecency: [Double] = []
     private var query: String?
@@ -79,14 +90,15 @@ struct SearchCache {
     mutating func results(
         query newQuery: String,
         apps: IdentifiedArrayOf<AppEntry>,
+        settings: [AppEntry],
         aliases: [String: [String]],
         hidden: Set<String>,
         stats: [String: LaunchStat],
         now: Date
     ) -> [AppEntry] {
-        let newIndexKey = IndexKey(apps: apps, aliases: aliases, hidden: hidden)
+        let newIndexKey = IndexKey(apps: apps, settings: settings, aliases: aliases, hidden: hidden)
         if newIndexKey != indexKey {
-            index = SearchIndex(apps: apps, aliases: aliases, hidden: hidden)
+            index = SearchIndex(apps: apps, settings: settings, aliases: aliases, hidden: hidden)
             indexKey = newIndexKey
             frecencyKey = nil
         }

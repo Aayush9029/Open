@@ -14,12 +14,12 @@ public struct FuzzyMatch: Equatable, Sendable {
 /// in order within the candidate; the score rewards matches at word boundaries,
 /// consecutive runs, and prefixes so the ranking feels intentional.
 public enum FuzzyMatcher {
-    fileprivate static let base = 10
-    fileprivate static let consecutive = 15
-    fileprivate static let boundary = 20
-    fileprivate static let firstChar = 30
-    fileprivate static let prefixBonus = 40
-    fileprivate static let exactBonus = 100
+    static let base = 10
+    static let consecutive = 15
+    static let boundary = 20
+    static let firstChar = 30
+    static let prefixBonus = 40
+    static let exactBonus = 100
 
     public static func match(query rawQuery: String, in candidate: String) -> FuzzyMatch? {
         let query = rawQuery.trimmingCharacters(in: .whitespaces)

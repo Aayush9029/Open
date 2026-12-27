@@ -26,7 +26,7 @@ public final class IconCache {
     public func prewarm(_ apps: [AppEntry]) async {
         for app in apps {
             guard !Task.isCancelled else { return }
-            _ = icon(for: app.url, points: 22)
+            _ = icon(for: app.iconURL, points: 22)
             await Task.yield()
         }
         // Decoding full-size icons leaves megabytes of freed heap pages that count as our memory.

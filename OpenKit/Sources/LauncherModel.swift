@@ -26,9 +26,11 @@ public final class LauncherModel {
     /// Changes only when a selection appears or disappears, for views that don't care which app it is.
     public private(set) var hasSelection = false
     public var isReindexing = false
+    public private(set) var settingsIndex: [AppEntry] = []
     public var launchAtLoginEnabled = false
 
     @ObservationIgnored @Dependency(\.appIndexClient) private var appIndexClient
+    @ObservationIgnored @Dependency(\.settingsIndexClient) private var settingsIndexClient
     @ObservationIgnored @Dependency(\.appLauncherClient) private var appLauncherClient
     @ObservationIgnored @Dependency(\.windowClient) private var windowClient
     @ObservationIgnored @Dependency(\.loginItemClient) private var loginItemClient
@@ -53,6 +55,7 @@ public final class LauncherModel {
         searchCache.results(
             query: searchText,
             apps: appIndex,
+            settings: settingsIndex,
             aliases: appAliases,
             hidden: hiddenApps,
             stats: launchStats,
@@ -75,6 +78,7 @@ public final class LauncherModel {
             $hasLaunchedBefore.withLock { $0 = true }
             show()
         }
+        settingsIndex = await settingsIndexClient.scan()
     }
 
     public func searchChanged() {
@@ -120,6 +124,7 @@ public final class LauncherModel {
     }
 
     public func revealInFinder(_ app: AppEntry) {
+        guard app.setting == nil else { return }
         appLauncherClient.revealInFinder(app.url)
         hide()
     }
@@ -204,7 +209,7 @@ public final class LauncherModel {
 
     /// Hidden apps resolved against the index, for the settings grid.
     public var hiddenAppEntries: [AppEntry] {
-        appIndex
+        (Array(appIndex) + settingsIndex)
             .filter { app in app.bundleID.map(hiddenApps.contains) ?? false }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }

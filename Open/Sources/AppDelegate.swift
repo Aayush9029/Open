@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task {
             await model.task()
-            await IconCache.shared.prewarm(model.filteredApps)
+            await IconCache.shared.prewarm(model.filteredApps + model.settingsIndex.filter { $0.setting?.isPane == true })
         }
     }
 

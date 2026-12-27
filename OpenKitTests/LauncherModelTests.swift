@@ -123,6 +123,51 @@ struct LauncherModelTests {
         #expect(model.filteredApps.first?.name == "Safari")
     }
 
+    // MARK: System Settings
+
+    private nonisolated static func setting(_ name: String, pane: String? = nil, keywords: String = "") -> AppEntry {
+        AppEntry(
+            id: .init(rawValue: "setting.\(name)"), name: name, bundleID: "setting.\(name)",
+            url: URL(string: "x-apple.systempreferences:test")!, version: nil,
+            setting: .init(pane: pane ?? name, isPane: pane == nil, keywords: keywords, iconURL: URL(filePath: "/"))
+        )
+    }
+
+    @Test(.dependencies {
+        $0.loginItemClient = LoginItemClient(isEnabled: { false }, setEnabled: { _ in })
+        $0.appIndexClient = AppIndexClient(scan: { _ in
+            IdentifiedArray(uniqueElements: ["Numbers", "Soundly"].map {
+                AppEntry(id: .init(rawValue: $0), name: $0, bundleID: $0, url: URL(filePath: "/"), version: nil)
+            })
+        })
+        $0.settingsIndexClient = SettingsIndexClient(scan: { [
+            setting("Displays"), setting("Sound"), setting("Desktop & Dock"),
+            setting("Night Shift options", pane: "Displays", keywords: "warm, sunset"),
+        ] })
+    })
+    func settingsMatchByWordAndRankBelowEqualApps() async {
+        let model = model([app("Soundly"), app("Numbers")])
+        await model.task()
+        func names(_ query: String) -> [String] {
+            model.searchText = query
+            return model.filteredApps.map(\.name)
+        }
+        expectNoDifference(names(""), ["Numbers", "Soundly"])
+        expectNoDifference(names("displays"), ["Displays"])
+        expectNoDifference(names("dock"), ["Desktop & Dock"])
+        expectNoDifference(names("Night sh"), ["Night Shift options"])
+        expectNoDifference(names("sunset"), ["Night Shift options"])
+        expectNoDifference(names("so"), ["Soundly", "Sound"])
+        expectNoDifference(names("dsp"), [])
+    }
+
+    @Test func liveSettingsIndexFindsDeepLinks() {
+        let entries = SettingsIndexer.scan()
+        let nightShift = entries.first { $0.url.absoluteString.hasSuffix("Displays-Settings.extension?nightShiftSection") }
+        #expect(nightShift?.setting?.isPane == false)
+        #expect(Set(entries.map(\.id)).count == entries.count)
+    }
+
     // MARK: Aliases
 
     @Test func aliasSurfacesAppWhoseNameDoesNotMatch() {

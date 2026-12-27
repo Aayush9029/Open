@@ -241,12 +241,14 @@ private final class ResultRowView: NSView {
     }
 
     private static let nameFont = NSFont.systemFont(ofSize: 15)
+    private static let detailFont = NSFont.systemFont(ofSize: 13)
     private static let chipFont = NSFont.systemFont(ofSize: 11, weight: .medium)
     private static let hintFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
 
     private let highlight = CALayer()
     private let icon = CALayer()
     private let name = TextLayer()
+    private let detail = TextLayer()
     private var chips: [TextLayer] = []
     private var hint: TextLayer?
 
@@ -262,7 +264,7 @@ private final class ResultRowView: NSView {
         wantsLayer = true
         highlight.cornerRadius = 10
         highlight.isHidden = true
-        [highlight, icon, name].forEach { layer?.addSublayer($0) }
+        [highlight, icon, name, detail].forEach { layer?.addSublayer($0) }
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
@@ -313,11 +315,14 @@ private final class ResultRowView: NSView {
         }
         var needsLayout = false
         if content.app != old?.app {
-            icon.contents = IconCache.shared.icon(for: content.app.url, points: 22)
+            icon.contents = IconCache.shared.icon(for: content.app.iconURL, points: 22)
             setAccessibilityLabel(content.app.name)
         }
-        if content.app.name != old?.app.name {
+        if content.app != old?.app {
             name.text = TextLine(content.app.name, font: Self.nameFont)
+            detail.text = content.app.setting.map {
+                TextLine($0.isPane ? "System Settings" : $0.pane, font: Self.detailFont)
+            }
             needsLayout = true
         }
         if content.chips != old?.chips ?? [] {
@@ -356,6 +361,7 @@ private final class ResultRowView: NSView {
             highlight.backgroundColor = NSColor.controlAccentColor.cgColor
             name.color = primary.cgColor
             hint?.color = primary.cgColor
+            detail.color = (isSelected ? primary : .secondaryLabelColor).cgColor
             for chip in chips { chip.color = (isSelected ? primary : .secondaryLabelColor).cgColor }
         }
     }
@@ -373,10 +379,16 @@ private final class ResultRowView: NSView {
         let size = name.fittingSize
         let x = row.minX + 46
         name.frame = NSRect(x: x, y: row.midY - size.height / 2, width: min(size.width, max(0, trailing - 8 - x)), height: size.height)
+        let detailSize = detail.fittingSize
+        let detailX = name.frame.maxX + 8
+        detail.frame = NSRect(
+            x: detailX, y: row.midY - detailSize.height / 2,
+            width: min(detailSize.width, max(0, trailing - 8 - detailX)), height: detailSize.height
+        )
         if let hint { place(hint, trailing: row.maxX - 10) }
 
         let scale = window?.backingScaleFactor ?? 2
-        for layer in [name, hint].compactMap(\.self) + chips { layer.contentsScale = scale }
+        for layer in [name, detail, hint].compactMap(\.self) + chips { layer.contentsScale = scale }
     }
 
     private func place(_ badge: TextLayer, trailing: CGFloat) {

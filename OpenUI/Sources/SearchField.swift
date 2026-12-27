@@ -17,7 +17,7 @@ struct SearchField: NSViewRepresentable {
         field.model = model
         field.delegate = context.coordinator
         field.font = .systemFont(ofSize: 24)
-        field.placeholderString = "Search apps"
+        field.placeholderString = "Search apps and settings"
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none

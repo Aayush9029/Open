@@ -1,6 +1,6 @@
 # Open
 
-Open is a macOS app launcher: a hot key shows a Liquid Glass panel that fuzzy-matches installed apps, ranks them by frecency, and supports aliases and an actions panel. It also searches System Settings, menu items and built-in commands (screenshots, dark mode, emoji, clipboard history). Status: prototype (0.1.0), paused since July 2026. Private repository `Aayush9029/Open`.
+Open is a macOS app launcher: a hot key shows a Liquid Glass panel that fuzzy-matches installed apps, ranks them by frecency, and supports aliases and an actions panel. It also searches System Settings, menu items and built-in commands (screenshots, dark mode, emoji, clipboard history). Status: in active development (0.1.0), installed on Mini. Repository `Aayush9029/Open`, MIT license. There is no DMG on purpose: people build it from source.
 
 Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sharing, IdentifiedCollections, Tagged, IssueReporting), KeyboardShortcuts.
 
@@ -35,3 +35,6 @@ Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sha
 - Built-in commands are cases of `Command`, run by `CommandClient`. A command with a `scope` opens a list inside the panel (`SnippetClient`) instead of closing it.
 - Clipboard history (`ClipboardStore`) keeps text for 7 days in a private SQLite file and skips content marked as concealed. Never write copied text to logs, `launchStats` or any other file. The list loads short previews and is searched in memory; the full text is read on paste.
 - Toggle Desktop Icons must relaunch Finder with `terminate()`, because Finder reads the setting only at launch. Do not kill it, since it can be copying files.
+- Commands belong to a `CommandGroup` that Settings turns on or off as a whole. A group with a `requiredApp` shows only where that app is installed.
+- Never use `NSAlert` for confirmation: the system gives alerts of a background app no keyboard focus. Ask in the panel with `needsConfirmation`.
+- The README pictures are real screenshots in `.github/`.

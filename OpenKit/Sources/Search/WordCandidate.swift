@@ -14,17 +14,17 @@ struct WordQuery {
 /// Matches everything except apps, and only where a word starts with the query. Fuzzy matching
 /// hundreds of settings and menu items would bury apps under accidental hits.
 struct WordCandidate {
-    private static let paneMinimumLength = 2
+    static let paneMinimumLength = 2
     /// Two letters match dozens of obscure settings, which would push apps down.
-    private static let sectionMinimumLength = 3
+    static let sectionMinimumLength = 3
     /// An app wins against a pane that matches equally well.
-    private static let paneWeight = 0.95
-    private static let sectionWeight = 0.7
+    static let paneWeight = 0.95
+    static let sectionWeight = 0.7
     /// Above settings, because the menu belongs to the app in use.
-    private static let menuItemWeight = 0.8
-    private static let keywordWeight = 0.5
+    static let menuItemWeight = 0.8
+    static let keywordWeight = 0.5
     /// A command found by a synonym still beats a setting that happens to share the word.
-    private static let commandKeywordWeight = 0.8
+    static let commandKeywordWeight = 0.8
 
     private let title: [UInt8]
     private let keywords: [UInt8]
@@ -170,6 +170,82 @@ struct WordCandidate {
             guard let rel = find(needle, in: padded, from: start) else { return false }
             let pos = start + rel
             if padded[pos + needleCount] == 0x20 { return true }
+            start = pos + 1
+        }
+        return false
+    }
+
+    static func scoreFlat(
+        base: UnsafeRawPointer,
+        titleOffset: Int,
+        titleLen: Int,
+        kwOffset: Int,
+        kwLen: Int,
+        isCommand: Bool,
+        isEmoji: Bool,
+        weight: Double,
+        needle: UnsafeRawPointer,
+        needleLen: Int
+    ) -> Int? {
+        if isEmoji {
+            let titlePtr = base.advanced(by: titleOffset)
+            if titleLen >= needleLen, let match = memmem(titlePtr, titleLen, needle, needleLen) {
+                if titleLen == needleLen + 1 { return 100 }
+                let offset = UnsafeRawPointer(match) - titlePtr
+                if hasWholeWordRaw(needle: needle, needleLen: needleLen, padded: titlePtr, paddedLen: titleLen, firstOffset: offset) {
+                    return 80
+                }
+                let kwPtr = base.advanced(by: kwOffset)
+                if kwLen >= needleLen, let kwMatch = memmem(kwPtr, kwLen, needle, needleLen) {
+                    let kwOff = UnsafeRawPointer(kwMatch) - kwPtr
+                    if hasWholeWordRaw(needle: needle, needleLen: needleLen, padded: kwPtr, paddedLen: kwLen, firstOffset: kwOff) {
+                        return 70
+                    }
+                }
+                return 40
+            }
+            let kwPtr = base.advanced(by: kwOffset)
+            if kwLen >= needleLen, let kwMatch = memmem(kwPtr, kwLen, needle, needleLen) {
+                let kwOff = UnsafeRawPointer(kwMatch) - kwPtr
+                return hasWholeWordRaw(needle: needle, needleLen: needleLen, padded: kwPtr, paddedLen: kwLen, firstOffset: kwOff) ? 70 : 30
+            }
+            return nil
+        }
+
+        let count = needleLen - 1
+        let run = count * FuzzyMatcher.base + (count - 1) * FuzzyMatcher.consecutive
+        let titlePtr = base.advanced(by: titleOffset)
+        if titleLen >= needleLen, let match = memmem(titlePtr, titleLen, needle, needleLen) {
+            let offset = UnsafeRawPointer(match) - titlePtr
+            var score = run - (titleLen - needleLen) / 4
+            if offset > 0 {
+                score += isCommand ? FuzzyMatcher.firstChar + FuzzyMatcher.prefixBonus : FuzzyMatcher.boundary
+            } else {
+                score += FuzzyMatcher.firstChar
+                score += titleLen == needleLen ? FuzzyMatcher.exactBonus : FuzzyMatcher.prefixBonus
+            }
+            return Int(Double(max(score, 1)) * weight)
+        }
+        let kwPtr = base.advanced(by: kwOffset)
+        guard kwLen >= needleLen, memmem(kwPtr, kwLen, needle, needleLen) != nil else { return nil }
+        return Int(Double(run) * (isCommand ? Self.commandKeywordWeight : Self.keywordWeight))
+    }
+
+    private static func hasWholeWordRaw(
+        needle: UnsafeRawPointer,
+        needleLen: Int,
+        padded: UnsafeRawPointer,
+        paddedLen: Int,
+        firstOffset: Int
+    ) -> Bool {
+        let bytes = padded.assumingMemoryBound(to: UInt8.self)
+        if bytes[firstOffset + needleLen] == 0x20 { return true }
+        var start = firstOffset + 1
+        let limit = paddedLen - needleLen - 1
+        while start <= limit {
+            guard let match = memmem(padded.advanced(by: start), paddedLen - start, needle, needleLen) else { return false }
+            let pos = UnsafeRawPointer(match) - padded
+            if bytes[pos + needleLen] == 0x20 { return true }
             start = pos + 1
         }
         return false

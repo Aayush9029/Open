@@ -264,8 +264,12 @@ public final class LauncherModel {
     /// The alias that caused an app to appear for the current query, if its display name didn't
     /// match — surfaced as a row subtitle so results never look arbitrary.
     public func matchedAlias(for app: AppEntry, query: String) -> String? {
-        guard !query.isEmpty, FuzzyMatcher.match(query: query, in: app.name) == nil else { return nil }
-        return aliases(for: app).first { FuzzyMatcher.match(query: query, in: $0) != nil }
+        guard !query.isEmpty else { return nil }
+        let list = aliases(for: app)
+        guard !list.isEmpty else { return nil }
+        let parsed = FuzzyQuery(query)
+        guard FuzzyCandidate(app.name).score(parsed) == nil else { return nil }
+        return list.first { FuzzyCandidate($0).score(parsed) != nil }
     }
 
     public func launch(_ app: AppEntry) {

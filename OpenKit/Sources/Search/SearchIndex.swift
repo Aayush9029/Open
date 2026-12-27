@@ -4,13 +4,37 @@ import IdentifiedCollections
 /// Precomputed matching data for the visible apps, held in localized name order so a tie
 /// between equal scores is an integer comparison instead of a localized string comparison.
 struct SearchIndex {
-    struct Entry {
-        let app: AppEntry
-        let name: Name
-        let aliases: [FuzzyCandidate]
+    struct FlatFuzzy {
+        let offset: Int32
+        let count: UInt16
+        let fallbackIndex: Int16
+        let charMask: UInt64
+    }
+
+    struct FlatApp {
+        let entryIndex: Int32
+        let name: FlatFuzzy
+        let aliasStart: Int32
+        let aliasCount: UInt16
+        let combinedMask: UInt64
+    }
+
+    struct FlatWord {
+        let entryIndex: Int32
+        let titleOffset: Int32
+        let titleLen: UInt16
+        let kwOffset: Int32
+        let kwLen: UInt16
+        let minLen: UInt8
+        let flags: UInt8
+        let weight: Double
+        let charMask: UInt64
+        let aliasStart: Int32
+        let aliasCount: UInt16
     }
 
     struct TextMeta {
+        let entryIndex: Int32
         let offset: Int32
         let count: Int32
         let charMask: UInt64
@@ -18,58 +42,32 @@ struct SearchIndex {
         let biHi: UInt64
     }
 
-    enum Name {
-        case app(FuzzyCandidate)
-        case words(WordCandidate)
-        /// Lowercased text slice in `textBuffer` that matches anywhere, punctuation included, and stays in its own order.
-        case text(Int)
+    struct ScoredIndex {
+        let order: Int32
+        let score: Double
     }
 
-    let entries: [Entry]
-    let pureTextApps: [AppEntry]
+    let apps: [AppEntry]
+    let fuzzyApps: [FlatApp]
+    let fuzzyAliases: [FlatFuzzy]
+    let fuzzyBytes: [UInt8]
+    let fuzzyBonus: [UInt8]
+    let fallbackStrings: [String]
+    let flatWords: [FlatWord]
+    let aliasedWordIndices: [Int32]
+    let wordBytes: [UInt8]
+    let minWordLength: Int
+    let maxWordMinLength: Int
     let textBuffer: [UInt8]
     let textMeta: [TextMeta]
     let isPureText: Bool
-    let hasWords: Bool
-    let hasApps: Bool
     let hasStatKeys: Bool
 
-    init(apps: IdentifiedArrayOf<AppEntry>, settings: [AppEntry], aliases: [String: [String]], hidden: Set<String>) {
-        var buffer: [UInt8] = []
-        var meta: [TextMeta] = []
-        let sorted = (Array(apps) + settings)
+    init(apps inputApps: IdentifiedArrayOf<AppEntry>, settings: [AppEntry], aliases: [String: [String]], hidden: Set<String>) {
+        let sorted = (Array(inputApps) + settings)
             .filter { app in app.bundleID.map { !hidden.contains($0) } ?? true }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        var built: [Entry] = []
-        built.reserveCapacity(sorted.count)
-        var pureText = !sorted.isEmpty
-        var words = false
-        var hasAppEntries = false
-        var statKeys = false
-        for app in sorted {
-            let entry = Self.entry(app, aliases: aliases, textBuffer: &buffer, textMeta: &meta)
-            switch entry.name {
-            case .app:
-                hasAppEntries = true
-                pureText = false
-            case .words:
-                words = true
-                pureText = false
-            case .text:
-                if !entry.aliases.isEmpty { pureText = false }
-            }
-            if !entry.aliases.isEmpty { hasAppEntries = true }
-            if app.statKey != nil { statKeys = true }
-            built.append(entry)
-        }
-        entries = built
-        pureTextApps = []
-        textBuffer = buffer
-        textMeta = meta
-        isPureText = pureText && !statKeys
-        hasWords = words
-        hasApps = hasAppEntries
-        hasStatKeys = statKeys
+        self.init(orderedItems: sorted, aliases: aliases)
     }
 
     /// Keeps menu order, which is meaningful and avoids sorting every time the panel opens.
@@ -96,7 +94,7 @@ struct SearchIndex {
                 }
                 var writePos = 0
                 var overflow: [UInt8] = []
-                for item in menuItems {
+                for (index, item) in menuItems.enumerated() {
                     let text = item.snippet!.text
                     let start = writePos + overflow.count
                     var cMask: UInt64 = 0
@@ -162,7 +160,7 @@ struct SearchIndex {
                         }
                     }
                     let count = (writePos + overflow.count) - start
-                    meta.append(TextMeta(offset: Int32(start), count: Int32(count), charMask: cMask, biLo: bLo, biHi: bHi))
+                    meta.append(TextMeta(entryIndex: Int32(index), offset: Int32(start), count: Int32(count), charMask: cMask, biLo: bLo, biHi: bHi))
                 }
                 initializedCount = writePos
                 if !overflow.isEmpty {
@@ -175,83 +173,197 @@ struct SearchIndex {
                 buffer = asciiBytes
                 asciiBytes = []
             }
-            entries = []
-            pureTextApps = menuItems
-            textBuffer = buffer
-            textMeta = meta
-            isPureText = true
-            hasWords = false
-            hasApps = false
-            hasStatKeys = false
+            self.init(pureTextApps: menuItems, textBuffer: buffer, textMeta: meta)
             return
         }
 
-        var buffer: [UInt8] = []
-        var meta: [TextMeta] = []
-        var built: [Entry] = []
-        built.reserveCapacity(menuItems.count)
-        var pureText = !menuItems.isEmpty
-        var words = false
-        var hasAppEntries = false
-        var statKeys = false
-        for item in menuItems {
-            let entry = Self.entry(item, aliases: aliases, textBuffer: &buffer, textMeta: &meta)
-            switch entry.name {
-            case .app:
-                hasAppEntries = true
-                pureText = false
-            case .words:
-                words = true
-                pureText = false
-            case .text:
-                if !entry.aliases.isEmpty { pureText = false }
-            }
-            if !entry.aliases.isEmpty { hasAppEntries = true }
-            if item.statKey != nil { statKeys = true }
-            built.append(entry)
-        }
-        entries = built
-        pureTextApps = []
-        textBuffer = buffer
-        textMeta = meta
-        isPureText = pureText && !statKeys
-        hasWords = words
-        hasApps = hasAppEntries
-        hasStatKeys = statKeys
+        self.init(orderedItems: menuItems, aliases: aliases)
     }
 
-    private static func entry(
-        _ app: AppEntry,
-        aliases: [String: [String]],
-        textBuffer: inout [UInt8],
-        textMeta: inout [TextMeta]
-    ) -> Entry {
-        let name: Name = if let setting = app.setting {
-            .words(WordCandidate(name: app.name, setting: setting))
-        } else if let menuItem = app.menuItem {
-            .words(WordCandidate(name: app.name, menuItem: menuItem))
-        } else if let command = app.command {
-            .words(WordCandidate(name: app.name, command: command))
-        } else if let snippet = app.snippet {
-            if snippet.kind == .emoji {
-                .words(WordCandidate(emoji: app.name, keywords: snippet.keywords))
-            } else {
-                appendLowercasedUTF8(snippet.text, to: &textBuffer, meta: &textMeta)
+    private init(pureTextApps: [AppEntry], textBuffer: [UInt8], textMeta: [TextMeta]) {
+        self.apps = pureTextApps
+        self.fuzzyApps = []
+        self.fuzzyAliases = []
+        self.fuzzyBytes = []
+        self.fuzzyBonus = []
+        self.fallbackStrings = []
+        self.flatWords = []
+        self.aliasedWordIndices = []
+        self.wordBytes = []
+        self.minWordLength = Int.max
+        self.maxWordMinLength = 0
+        self.textBuffer = textBuffer
+        self.textMeta = textMeta
+        self.isPureText = true
+        self.hasStatKeys = false
+    }
+
+    private init(orderedItems: [AppEntry], aliases: [String: [String]]) {
+        var fApps: [FlatApp] = []
+        var fAliases: [FlatFuzzy] = []
+        var fBytes: [UInt8] = []
+        var fBonus: [UInt8] = []
+        var fallbacks: [String] = []
+        var words: [FlatWord] = []
+        var aliasedWords: [Int32] = []
+        var wBytes: [UInt8] = []
+        var tBuffer: [UInt8] = []
+        var tMeta: [TextMeta] = []
+        var minW = Int.max
+        var maxW = 0
+        var pureText = !orderedItems.isEmpty
+        var statKeys = false
+
+        func addFuzzy(_ text: String) -> FlatFuzzy {
+            let candidate = FuzzyCandidate(text)
+            if let ascii = candidate.ascii {
+                let offset = Int32(fBytes.count)
+                fBytes.append(contentsOf: ascii)
+                fBonus.append(contentsOf: candidate.positionBonus)
+                return FlatFuzzy(offset: offset, count: UInt16(ascii.count), fallbackIndex: -1, charMask: candidate.charMask)
             }
-        } else if let item = app.item {
-            appendLowercasedUTF8("\(app.name) \(item.detail ?? "")", to: &textBuffer, meta: &textMeta)
-        } else {
-            .app(FuzzyCandidate(app.name))
+            let fbIdx = Int16(fallbacks.count)
+            fallbacks.append(text)
+            return FlatFuzzy(offset: 0, count: 0, fallbackIndex: fbIdx, charMask: UInt64.max)
         }
-        let entryAliases = app.bundleID.flatMap { aliases[$0] }
-        return Entry(app: app, name: name, aliases: entryAliases?.map(FuzzyCandidate.init) ?? [])
+
+        func addAliases(for app: AppEntry) -> (start: Int32, count: UInt16, mask: UInt64) {
+            guard let bundleID = app.bundleID, let list = aliases[bundleID], !list.isEmpty else {
+                return (0, 0, 0)
+            }
+            let start = Int32(fAliases.count)
+            var mask: UInt64 = 0
+            for alias in list {
+                let f = addFuzzy(alias)
+                mask |= f.charMask
+                fAliases.append(f)
+            }
+            return (start, UInt16(list.count), mask)
+        }
+
+        func addWord(
+            entryIndex: Int32,
+            titleText: String,
+            kwText: String,
+            minLen: Int,
+            isCommand: Bool,
+            isEmoji: Bool,
+            weight: Double,
+            aliasInfo: (start: Int32, count: UInt16, mask: UInt64)
+        ) {
+            var title = WordCandidate.words(titleText)
+            var kw = WordCandidate.words(kwText)
+            if isEmoji {
+                if !title.isEmpty { title.append(0x20) }
+                if !kw.isEmpty { kw.append(0x20) }
+            }
+            let mask = WordCandidate.mask(title) | WordCandidate.mask(kw)
+            let tOff = Int32(wBytes.count)
+            wBytes.append(contentsOf: title)
+            let kOff = Int32(wBytes.count)
+            wBytes.append(contentsOf: kw)
+            let flags: UInt8 = (isCommand ? 1 : 0) | (isEmoji ? 2 : 0)
+            if minLen < minW { minW = minLen }
+            if minLen > maxW { maxW = minLen }
+            let wordIdx = Int32(words.count)
+            words.append(FlatWord(
+                entryIndex: entryIndex,
+                titleOffset: tOff,
+                titleLen: UInt16(min(title.count, Int(UInt16.max))),
+                kwOffset: kOff,
+                kwLen: UInt16(min(kw.count, Int(UInt16.max))),
+                minLen: UInt8(minLen),
+                flags: flags,
+                weight: weight,
+                charMask: mask,
+                aliasStart: aliasInfo.start,
+                aliasCount: aliasInfo.count
+            ))
+            if aliasInfo.count > 0 { aliasedWords.append(wordIdx) }
+        }
+
+        for (index, app) in orderedItems.enumerated() {
+            let entryIndex = Int32(index)
+            if app.statKey != nil { statKeys = true }
+            let aliasInfo = addAliases(for: app)
+            if let setting = app.setting {
+                pureText = false
+                addWord(
+                    entryIndex: entryIndex, titleText: app.name, kwText: setting.keywords,
+                    minLen: setting.isPane ? WordCandidate.paneMinimumLength : WordCandidate.sectionMinimumLength,
+                    isCommand: false, isEmoji: false,
+                    weight: setting.isPane ? WordCandidate.paneWeight : WordCandidate.sectionWeight,
+                    aliasInfo: aliasInfo
+                )
+            } else if let menuItem = app.menuItem {
+                pureText = false
+                addWord(
+                    entryIndex: entryIndex, titleText: app.name, kwText: menuItem.path.joined(separator: " "),
+                    minLen: WordCandidate.sectionMinimumLength,
+                    isCommand: false, isEmoji: false,
+                    weight: WordCandidate.menuItemWeight,
+                    aliasInfo: aliasInfo
+                )
+            } else if let command = app.command {
+                pureText = false
+                addWord(
+                    entryIndex: entryIndex, titleText: app.name, kwText: command.keywords,
+                    minLen: WordCandidate.paneMinimumLength,
+                    isCommand: true, isEmoji: false,
+                    weight: WordCandidate.paneWeight,
+                    aliasInfo: aliasInfo
+                )
+            } else if let snippet = app.snippet {
+                if snippet.kind == .emoji {
+                    pureText = false
+                    addWord(
+                        entryIndex: entryIndex, titleText: app.name, kwText: snippet.keywords,
+                        minLen: 1, isCommand: false, isEmoji: true, weight: 1,
+                        aliasInfo: aliasInfo
+                    )
+                } else {
+                    if aliasInfo.count > 0 { pureText = false }
+                    Self.appendLowercasedUTF8(snippet.text, entryIndex: entryIndex, to: &tBuffer, meta: &tMeta)
+                }
+            } else if let item = app.item {
+                if aliasInfo.count > 0 { pureText = false }
+                Self.appendLowercasedUTF8("\(app.name) \(item.detail ?? "")", entryIndex: entryIndex, to: &tBuffer, meta: &tMeta)
+            } else {
+                pureText = false
+                let name = addFuzzy(app.name)
+                fApps.append(FlatApp(
+                    entryIndex: entryIndex,
+                    name: name,
+                    aliasStart: aliasInfo.start,
+                    aliasCount: aliasInfo.count,
+                    combinedMask: name.charMask | aliasInfo.mask
+                ))
+            }
+        }
+
+        apps = orderedItems
+        fuzzyApps = fApps
+        fuzzyAliases = fAliases
+        fuzzyBytes = fBytes
+        fuzzyBonus = fBonus
+        fallbackStrings = fallbacks
+        flatWords = words
+        aliasedWordIndices = aliasedWords
+        wordBytes = wBytes
+        minWordLength = minW
+        maxWordMinLength = maxW
+        textBuffer = tBuffer
+        textMeta = tMeta
+        isPureText = pureText && !statKeys
+        hasStatKeys = statKeys
     }
 
     private static func appendLowercasedUTF8(
         _ text: String,
+        entryIndex: Int32,
         to buffer: inout [UInt8],
         meta: inout [TextMeta]
-    ) -> Name {
+    ) {
         let start = buffer.count
         var cMask: UInt64 = 0
         var bLo: UInt64 = 0
@@ -271,9 +383,7 @@ struct SearchIndex {
             prev = b
             hasPrev = true
         }
-        let metaIndex = meta.count
-        meta.append(TextMeta(offset: Int32(start), count: Int32(buffer.count - start), charMask: cMask, biLo: bLo, biHi: bHi))
-        return .text(metaIndex)
+        meta.append(TextMeta(entryIndex: entryIndex, offset: Int32(start), count: Int32(buffer.count - start), charMask: cMask, biLo: bLo, biHi: bHi))
     }
 
     static func lowercasedTrimmedUTF8(_ raw: String) -> [UInt8] {
@@ -297,7 +407,7 @@ struct SearchIndex {
 
     func matchPureText(needle: [UInt8], candidateIndices: [Int]?) -> (apps: [AppEntry], indices: [Int]) {
         guard !needle.isEmpty else {
-            return (pureTextApps.isEmpty ? entries.map(\.app) : pureTextApps, [])
+            return (apps, [])
         }
         var qChar: UInt64 = 0
         var qBiLo: UInt64 = 0
@@ -317,11 +427,10 @@ struct SearchIndex {
             hasPrev = true
         }
 
-        var apps: [AppEntry] = []
+        var matchedApps: [AppEntry] = []
         var matched: [Int] = []
         let needleCount = needle.count
         let firstByte = Int32(needle[0])
-        let sourceApps = pureTextApps
         textBuffer.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }
             needle.withUnsafeBytes { rawNeedle in
@@ -343,73 +452,235 @@ struct SearchIndex {
                     }
                     if let candidateIndices {
                         for index in candidateIndices where matches(index) {
-                            apps.append(sourceApps.isEmpty ? entries[index].app : sourceApps[index])
+                            matchedApps.append(apps[Int(metas[index].entryIndex)])
                             matched.append(index)
                         }
                     } else {
                         for index in 0..<metas.count where matches(index) {
-                            apps.append(sourceApps.isEmpty ? entries[index].app : sourceApps[index])
+                            matchedApps.append(apps[Int(metas[index].entryIndex)])
                             matched.append(index)
                         }
                     }
                 }
             }
         }
-        return (apps, matched)
+        return (matchedApps, matched)
     }
 
-    /// Only apps appear for an empty query; settings, commands and menu items wait until something is
-    /// typed. The list of a scope starts out complete.
-    func appendScored(query rawQuery: String, frecency: [Double], orderOffset: Int, into scored: inout [Scored]) {
-        guard !rawQuery.isEmpty else {
-            for index in entries.indices where !entries[index].app.needsQuery {
-                let score = frecency.isEmpty ? 0 : frecency[index]
-                scored.append((entries[index].app, score, index + orderOffset))
-            }
-            return
+    func appendEmpty(frecency: [Double], orderOffset: Int32, into scored: inout [ScoredIndex]) {
+        let hasFrecency = !frecency.isEmpty
+        for index in apps.indices where !apps[index].needsQuery {
+            scored.append(ScoredIndex(order: Int32(index) + orderOffset, score: hasFrecency ? frecency[index] : 0))
         }
-        let query = hasApps ? FuzzyQuery(rawQuery) : FuzzyQuery("")
-        let words = hasWords ? WordQuery(rawQuery) : WordQuery("")
-        let text = textBuffer.isEmpty ? [] : Self.lowercasedTrimmedUTF8(rawQuery)
-        textBuffer.withUnsafeBytes { rawBuf in
-            let base = rawBuf.baseAddress
-            text.withUnsafeBytes { rawNeedle in
-                let pattern = rawNeedle.baseAddress
-                let needleCount = text.count
-                for index in entries.indices {
-                    let entry = entries[index]
-                    var best: Int?
-                    switch entry.name {
-                    case let .app(name):
-                        best = name.score(query)
-                    case let .words(candidate):
-                        best = candidate.score(words)
-                    case let .text(metaIndex):
-                        if needleCount == 0 {
-                            best = 1
-                        } else {
-                            let m = textMeta[metaIndex]
-                            if needleCount <= Int(m.count), let base, let pattern,
-                               memmem(base.advanced(by: Int(m.offset)), Int(m.count), pattern, needleCount) != nil {
-                                best = 1
+    }
+
+    func appendScored(
+        query: FuzzyQuery,
+        words: WordQuery?,
+        text: [UInt8]?,
+        frecencyMult: [Double],
+        orderOffset: Int32,
+        candidateApps: [Int32]?,
+        candidateWords: [Int32]?,
+        outMatchedApps: inout [Int32],
+        outMatchedWords: inout [Int32],
+        into scored: inout [ScoredIndex]
+    ) {
+        let hasMult = !frecencyMult.isEmpty
+
+        if !fuzzyApps.isEmpty {
+            let qEmpty = query.isEmpty
+            let qMask = query.charMask
+            let qASCII = query.ascii
+            fuzzyBytes.withUnsafeBufferPointer { bytesBuf in
+                fuzzyBonus.withUnsafeBufferPointer { bonusBuf in
+                    fuzzyApps.withUnsafeBufferPointer { appsBuf in
+                        fuzzyAliases.withUnsafeBufferPointer { aliasesBuf in
+                            @inline(__always)
+                            func scoreFuzzy(_ f: FlatFuzzy, needlePtr: UnsafePointer<UInt8>?, needleCount: Int) -> Int? {
+                                if qEmpty { return 0 }
+                                if f.fallbackIndex >= 0 || needlePtr == nil {
+                                    let str = f.fallbackIndex >= 0
+                                        ? fallbackStrings[Int(f.fallbackIndex)]
+                                        : String(decoding: UnsafeBufferPointer(start: bytesBuf.baseAddress!.advanced(by: Int(f.offset)), count: Int(f.count)), as: UTF8.self)
+                                    return FuzzyMatcher.match(query: query.raw, in: str)?.score
+                                }
+                                guard (f.charMask & qMask) == qMask else { return nil }
+                                return FuzzyCandidate.scoreASCII(
+                                    bytes: bytesBuf.baseAddress!.advanced(by: Int(f.offset)),
+                                    bonus: bonusBuf.baseAddress!.advanced(by: Int(f.offset)),
+                                    count: Int(f.count),
+                                    needle: needlePtr!,
+                                    needleCount: needleCount
+                                )
+                            }
+
+                            @inline(__always)
+                            func evalApp(_ idx: Int, needlePtr: UnsafePointer<UInt8>?, needleCount: Int) {
+                                let a = appsBuf[idx]
+                                if !qEmpty, needlePtr != nil, a.aliasCount == 0, (a.name.charMask & qMask) != qMask {
+                                    return
+                                }
+                                var best = scoreFuzzy(a.name, needlePtr: needlePtr, needleCount: needleCount)
+                                if a.aliasCount > 0 {
+                                    let start = Int(a.aliasStart)
+                                    let end = start + Int(a.aliasCount)
+                                    for ai in start..<end {
+                                        if let s = scoreFuzzy(aliasesBuf[ai], needlePtr: needlePtr, needleCount: needleCount) {
+                                            let boosted = s + LauncherModel.aliasBonus
+                                            best = best.map { max($0, boosted) } ?? boosted
+                                        }
+                                    }
+                                }
+                                guard let fuzzy = best else { return }
+                                outMatchedApps.append(Int32(idx))
+                                let mult = hasMult ? frecencyMult[Int(a.entryIndex)] : 1.0
+                                scored.append(ScoredIndex(order: a.entryIndex + orderOffset, score: Double(fuzzy) * mult))
+                            }
+
+                            if let qASCII, !qASCII.isEmpty {
+                                qASCII.withUnsafeBufferPointer { needleBuf in
+                                    let ptr = needleBuf.baseAddress
+                                    let cnt = needleBuf.count
+                                    if let candidateApps {
+                                        for idx in candidateApps { evalApp(Int(idx), needlePtr: ptr, needleCount: cnt) }
+                                    } else {
+                                        for idx in 0..<appsBuf.count { evalApp(idx, needlePtr: ptr, needleCount: cnt) }
+                                    }
+                                }
+                            } else {
+                                if let candidateApps {
+                                    for idx in candidateApps { evalApp(Int(idx), needlePtr: nil, needleCount: 0) }
+                                } else {
+                                    for idx in 0..<appsBuf.count { evalApp(idx, needlePtr: nil, needleCount: 0) }
+                                }
                             }
                         }
                     }
-                    if !entry.aliases.isEmpty {
-                        for alias in entry.aliases {
-                            guard let score = alias.score(query) else { continue }
-                            best = max(best ?? Int.min, score + LauncherModel.aliasBonus)
+                }
+            }
+        }
+
+        if !flatWords.isEmpty {
+            let wBytesArr = words?.bytes ?? []
+            let wLen = wBytesArr.count
+            let wCount = wLen - 1
+            let wMask = words?.charMask ?? 0
+            let canMatchWords = wCount >= minWordLength
+            if canMatchWords || !aliasedWordIndices.isEmpty {
+                let qEmpty = query.isEmpty
+                let qMask = query.charMask
+                let qASCII = query.ascii
+                wordBytes.withUnsafeBytes { rawWBuf in
+                    let wBase = rawWBuf.baseAddress
+                    wBytesArr.withUnsafeBytes { rawNeedle in
+                        let wNeedle = rawNeedle.baseAddress
+                        flatWords.withUnsafeBufferPointer { wordsBuf in
+                            @inline(__always)
+                            func aliasScore(_ w: FlatWord) -> Int? {
+                                guard w.aliasCount > 0 else { return nil }
+                                var best: Int?
+                                let start = Int(w.aliasStart)
+                                let end = start + Int(w.aliasCount)
+                                fuzzyBytes.withUnsafeBufferPointer { bytesBuf in
+                                    fuzzyBonus.withUnsafeBufferPointer { bonusBuf in
+                                        for ai in start..<end {
+                                            let f = fuzzyAliases[ai]
+                                            let s: Int?
+                                            if qEmpty {
+                                                s = 0
+                                            } else if f.fallbackIndex >= 0 || qASCII == nil {
+                                                let str = f.fallbackIndex >= 0
+                                                    ? fallbackStrings[Int(f.fallbackIndex)]
+                                                    : String(decoding: UnsafeBufferPointer(start: bytesBuf.baseAddress!.advanced(by: Int(f.offset)), count: Int(f.count)), as: UTF8.self)
+                                                s = FuzzyMatcher.match(query: query.raw, in: str)?.score
+                                            } else if (f.charMask & qMask) == qMask, let qASCII {
+                                                s = qASCII.withUnsafeBufferPointer { nb in
+                                                    FuzzyCandidate.scoreASCII(
+                                                        bytes: bytesBuf.baseAddress!.advanced(by: Int(f.offset)),
+                                                        bonus: bonusBuf.baseAddress!.advanced(by: Int(f.offset)),
+                                                        count: Int(f.count),
+                                                        needle: nb.baseAddress!,
+                                                        needleCount: nb.count
+                                                    )
+                                                }
+                                            } else {
+                                                s = nil
+                                            }
+                                            if let s {
+                                                let boosted = s + LauncherModel.aliasBonus
+                                                best = best.map { max($0, boosted) } ?? boosted
+                                            }
+                                        }
+                                    }
+                                }
+                                return best
+                            }
+
+                            @inline(__always)
+                            func evalWord(_ idx: Int) {
+                                let w = wordsBuf[idx]
+                                var best: Int?
+                                if wCount >= Int(w.minLen), (w.charMask & wMask) == wMask, let wBase, let wNeedle {
+                                    best = WordCandidate.scoreFlat(
+                                        base: wBase,
+                                        titleOffset: Int(w.titleOffset),
+                                        titleLen: Int(w.titleLen),
+                                        kwOffset: Int(w.kwOffset),
+                                        kwLen: Int(w.kwLen),
+                                        isCommand: (w.flags & 1) != 0,
+                                        isEmoji: (w.flags & 2) != 0,
+                                        weight: w.weight,
+                                        needle: wNeedle,
+                                        needleLen: wLen
+                                    )
+                                }
+                                if w.aliasCount > 0, let aScore = aliasScore(w) {
+                                    best = best.map { max($0, aScore) } ?? aScore
+                                }
+                                guard let fuzzy = best else { return }
+                                outMatchedWords.append(Int32(idx))
+                                let mult = hasMult ? frecencyMult[Int(w.entryIndex)] : 1.0
+                                scored.append(ScoredIndex(order: w.entryIndex + orderOffset, score: Double(fuzzy) * mult))
+                            }
+
+                            if !canMatchWords {
+                                for idx in aliasedWordIndices { evalWord(Int(idx)) }
+                            } else if let candidateWords, aliasedWordIndices.isEmpty {
+                                for idx in candidateWords { evalWord(Int(idx)) }
+                            } else {
+                                for idx in 0..<wordsBuf.count { evalWord(idx) }
+                            }
                         }
                     }
-                    guard let fuzzy = best else { continue }
-                    let f = frecency.isEmpty ? 0 : frecency[index]
-                    scored.append((entry.app, LauncherModel.rankedScore(fuzzy: fuzzy, frecency: f), index + orderOffset))
+                }
+            }
+        }
+
+        if !textMeta.isEmpty {
+            let needle = text ?? []
+            let needleCount = needle.count
+            textBuffer.withUnsafeBytes { rawBuf in
+                let base = rawBuf.baseAddress
+                needle.withUnsafeBytes { rawNeedle in
+                    let pattern = rawNeedle.baseAddress
+                    for m in textMeta {
+                        let matched: Bool
+                        if needleCount == 0 {
+                            matched = true
+                        } else if needleCount <= Int(m.count), let base, let pattern {
+                            matched = memmem(base.advanced(by: Int(m.offset)), Int(m.count), pattern, needleCount) != nil
+                        } else {
+                            matched = false
+                        }
+                        guard matched else { continue }
+                        let mult = hasMult ? frecencyMult[Int(m.entryIndex)] : 1.0
+                        scored.append(ScoredIndex(order: m.entryIndex + orderOffset, score: mult))
+                    }
                 }
             }
         }
     }
-
-    typealias Scored = (app: AppEntry, score: Double, order: Int)
 }
 
 /// Memoizes ranking across the many reads one keystroke causes. Each layer is rebuilt only when
@@ -432,12 +703,27 @@ struct SearchCache {
     private var cachedSharedVersion = -1
     private var base = SearchIndex(apps: [], settings: [], aliases: [:], hidden: [])
     private var baseFrecency: [Double] = []
+    private var baseFrecencyMult: [Double] = []
     private var menu = SearchIndex(menuItems: [], aliases: [:])
     private var menuFrecency: [Double] = []
+    private var menuFrecencyMult: [Double] = []
     private var query: String?
     private var results: [AppEntry] = []
+    private var emptyResults: [AppEntry]?
+    private var scoredBuffer: [SearchIndex.ScoredIndex] = []
     private var lastTextNeedle: [UInt8]?
     private var lastTextIndices: [Int]?
+    private var lastASCIIQuery: [UInt8]?
+    private var lastWordBytes: [UInt8]?
+    private var lastMatchedBaseApps: [Int32] = []
+    private var lastMatchedBaseWords: [Int32] = []
+    private var lastMatchedMenuApps: [Int32] = []
+    private var lastMatchedMenuWords: [Int32] = []
+    private var hasNarrowHistory = false
+    private var scratchBaseApps: [Int32] = []
+    private var scratchBaseWords: [Int32] = []
+    private var scratchMenuApps: [Int32] = []
+    private var scratchMenuWords: [Int32] = []
 
     @inline(__always)
     func fastResults(query newQuery: String, baseVersion: Int, menuVersion: Int, sharedVersion: Int, now: Date) -> [AppEntry]? {
@@ -485,22 +771,29 @@ struct SearchCache {
 
         if baseChanged {
             base = SearchIndex(apps: new.apps, settings: new.commands + new.settings, aliases: new.aliases, hidden: new.hidden)
+            hasNarrowHistory = false
         }
         if menuChanged {
             menu = SearchIndex(menuItems: new.menuItems, aliases: new.aliases)
             lastTextNeedle = nil
             lastTextIndices = nil
+            hasNarrowHistory = false
         }
         if baseChanged || (statsChanged && base.hasStatKeys) {
-            baseFrecency = Self.frecency(base, stats: new.stats, now: now)
+            let (f, m) = Self.frecency(base, stats: new.stats, now: now)
+            baseFrecency = f
+            baseFrecencyMult = m
         }
         if menuChanged || (statsChanged && menu.hasStatKeys) {
-            menuFrecency = Self.frecency(menu, stats: new.stats, now: now)
+            let (f, m) = Self.frecency(menu, stats: new.stats, now: now)
+            menuFrecency = f
+            menuFrecencyMult = m
         }
         if baseChanged || menuChanged || (statsChanged && (base.hasStatKeys || menu.hasStatKeys)) {
             input = new
             minute = newMinute
             query = nil
+            emptyResults = nil
         } else if statsChanged {
             input = new
             minute = newMinute
@@ -512,7 +805,7 @@ struct SearchCache {
     }
 
     private mutating func recomputeResults(for newQuery: String, menuItems: [AppEntry]) {
-        if base.entries.isEmpty && menu.isPureText {
+        if base.apps.isEmpty && menu.isPureText {
             if newQuery.isEmpty {
                 results = menuItems
                 lastTextNeedle = nil
@@ -537,25 +830,135 @@ struct SearchCache {
                     lastTextIndices = matched.indices
                 }
             }
-        } else {
-            var scored: [SearchIndex.Scored] = []
-            if !base.entries.isEmpty {
-                base.appendScored(query: newQuery, frecency: baseFrecency, orderOffset: 0, into: &scored)
-            }
-            if !menu.entries.isEmpty {
-                menu.appendScored(query: newQuery, frecency: menuFrecency, orderOffset: base.entries.count, into: &scored)
-            }
-            scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
-            results = scored.map(\.app)
+            query = newQuery
+            return
         }
+
+        if newQuery.isEmpty {
+            if let cached = emptyResults {
+                results = cached
+                query = newQuery
+                return
+            }
+            scoredBuffer.removeAll(keepingCapacity: true)
+            let baseCount = Int32(base.apps.count)
+            if !base.apps.isEmpty {
+                base.appendEmpty(frecency: baseFrecency, orderOffset: 0, into: &scoredBuffer)
+            }
+            if !menu.apps.isEmpty {
+                menu.appendEmpty(frecency: menuFrecency, orderOffset: baseCount, into: &scoredBuffer)
+            }
+            scoredBuffer.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+            var out: [AppEntry] = []
+            out.reserveCapacity(scoredBuffer.count)
+            for item in scoredBuffer {
+                let idx = Int(item.order)
+                out.append(idx < baseCount ? base.apps[idx] : menu.apps[idx - Int(baseCount)])
+            }
+            emptyResults = out
+            results = out
+            query = newQuery
+            return
+        }
+
+        let needFuzzy = !base.fuzzyApps.isEmpty || !menu.fuzzyApps.isEmpty
+            || !base.aliasedWordIndices.isEmpty || !menu.aliasedWordIndices.isEmpty
+        let parsedQuery = needFuzzy ? FuzzyQuery(newQuery) : FuzzyQuery("")
+        let needWords = !base.flatWords.isEmpty || !menu.flatWords.isEmpty
+        let parsedWords: WordQuery? = needWords ? WordQuery(newQuery) : nil
+        let needText = !base.textMeta.isEmpty || !menu.textMeta.isEmpty
+        let parsedText: [UInt8]? = needText ? SearchIndex.lowercasedTrimmedUTF8(newQuery) : nil
+
+        let canNarrowApps: Bool
+        if hasNarrowHistory, let prev = lastASCIIQuery, !prev.isEmpty, let cur = parsedQuery.ascii,
+           cur.count >= prev.count, cur.starts(with: prev) {
+            canNarrowApps = true
+        } else {
+            canNarrowApps = false
+        }
+
+        let canNarrowBaseWords: Bool
+        if hasNarrowHistory, let prevW = lastWordBytes, prevW.count - 1 >= max(1, base.maxWordMinLength),
+           let curW = parsedWords?.bytes, curW.count >= prevW.count, curW.starts(with: prevW) {
+            canNarrowBaseWords = true
+        } else {
+            canNarrowBaseWords = false
+        }
+
+        let canNarrowMenuWords: Bool
+        if hasNarrowHistory, let prevW = lastWordBytes, prevW.count - 1 >= max(1, menu.maxWordMinLength),
+           let curW = parsedWords?.bytes, curW.count >= prevW.count, curW.starts(with: prevW) {
+            canNarrowMenuWords = true
+        } else {
+            canNarrowMenuWords = false
+        }
+
+        scoredBuffer.removeAll(keepingCapacity: true)
+        scratchBaseApps.removeAll(keepingCapacity: true)
+        scratchBaseWords.removeAll(keepingCapacity: true)
+        scratchMenuApps.removeAll(keepingCapacity: true)
+        scratchMenuWords.removeAll(keepingCapacity: true)
+
+        let baseCount = Int32(base.apps.count)
+        if !base.apps.isEmpty {
+            base.appendScored(
+                query: parsedQuery, words: parsedWords, text: parsedText,
+                frecencyMult: baseFrecencyMult, orderOffset: 0,
+                candidateApps: canNarrowApps ? lastMatchedBaseApps : nil,
+                candidateWords: canNarrowBaseWords ? lastMatchedBaseWords : nil,
+                outMatchedApps: &scratchBaseApps,
+                outMatchedWords: &scratchBaseWords,
+                into: &scoredBuffer
+            )
+        }
+        if !menu.apps.isEmpty {
+            menu.appendScored(
+                query: parsedQuery, words: parsedWords, text: parsedText,
+                frecencyMult: menuFrecencyMult, orderOffset: baseCount,
+                candidateApps: canNarrowApps ? lastMatchedMenuApps : nil,
+                candidateWords: canNarrowMenuWords ? lastMatchedMenuWords : nil,
+                outMatchedApps: &scratchMenuApps,
+                outMatchedWords: &scratchMenuWords,
+                into: &scoredBuffer
+            )
+        }
+
+        scoredBuffer.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+        var out: [AppEntry] = []
+        out.reserveCapacity(scoredBuffer.count)
+        for item in scoredBuffer {
+            let idx = Int(item.order)
+            out.append(idx < baseCount ? base.apps[idx] : menu.apps[idx - Int(baseCount)])
+        }
+
+        swap(&lastMatchedBaseApps, &scratchBaseApps)
+        swap(&lastMatchedBaseWords, &scratchBaseWords)
+        swap(&lastMatchedMenuApps, &scratchMenuApps)
+        swap(&lastMatchedMenuWords, &scratchMenuWords)
+        lastASCIIQuery = parsedQuery.ascii
+        lastWordBytes = parsedWords?.bytes
+        hasNarrowHistory = true
+
+        results = out
         query = newQuery
     }
 
-    private static func frecency(_ index: SearchIndex, stats: [String: LaunchStat], now: Date) -> [Double] {
-        guard index.hasStatKeys, !stats.isEmpty else { return [] }
-        return index.entries.map { entry in
-            guard let key = entry.app.statKey, let stat = stats[key] else { return 0 }
-            return Frecency.score(stat: stat, now: now)
+    private static func frecency(_ index: SearchIndex, stats: [String: LaunchStat], now: Date) -> ([Double], [Double]) {
+        guard index.hasStatKeys, !stats.isEmpty else { return ([], []) }
+        var raw: [Double] = []
+        var mult: [Double] = []
+        raw.reserveCapacity(index.apps.count)
+        mult.reserveCapacity(index.apps.count)
+        for app in index.apps {
+            if let key = app.statKey, let stat = stats[key] {
+                let f = Frecency.score(stat: stat, now: now)
+                raw.append(f)
+                mult.append(1.0 + LauncherModel.frecencyWeight * (f / (f + LauncherModel.frecencySaturation)))
+            } else {
+                raw.append(0)
+                mult.append(1.0)
+            }
         }
+        return (raw, mult)
     }
 }

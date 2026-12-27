@@ -1,7 +1,9 @@
 import AppKit
+import CryptoKit
 import OpenKit
 import OpenUI
 import os
+import SQLite3
 import SwiftUI
 
 let signposter = OSSignposter(subsystem: "art.aayush.OpenBench", category: .pointsOfInterest)
@@ -240,6 +242,9 @@ func benchPanel(_ model: LauncherModel, rounds: Int) {
     for _ in 0..<model.filteredApps.count { model.moveSelection(by: 1); pump(0.01) }
     pump(0.3)
     report("panel: footprint, all rows seen", [footprintMB()], unit: "MB")
+    model.panelDidClose()
+    pump(0.3)
+    report("panel: footprint, after close", [footprintMB()], unit: "MB")
     window.orderOut(nil)
 }
 
@@ -372,20 +377,276 @@ for copy in 1...(1000 / max(1, scanned.count)) {
     }
 }
 
-let real = await makeModel(scanned)
-if CommandLine.arguments.contains("--clipboard") {
-    let clips = (0..<5000).map { index in
-        AppEntry(
-            id: .init(rawValue: "clip:\(index)"), name: "Clip \(index)", bundleID: nil, url: URL(string: "clip:")!, version: nil,
-            snippet: .init(kind: .clipboard, text: "Clip \(index) " + String(repeating: "let value = Model(\(index)); ", count: 30))
-        )
+@MainActor
+func benchClipboard() async {
+    let url = URL.temporaryDirectory.appending(component: "openbench-clips-\(getpid()).sqlite")
+    defer {
+        try? FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: URL(filePath: url.path + "-journal"))
+        try? FileManager.default.removeItem(at: URL(filePath: url.path + "-wal"))
+        try? FileManager.default.removeItem(at: URL(filePath: url.path + "-shm"))
     }
+    let store = ClipboardStore(url: url)
+    await store.add("seed", sourceName: "Safari", sourceURL: URL(filePath: "/Applications/Safari.app"), at: fixedNow)
+
+    let sources: [(String, String)] = [
+        ("Safari", "/Applications/Safari.app"),
+        ("Xcode", "/Applications/Xcode.app"),
+        ("Terminal", "/System/Applications/Utilities/Terminal.app"),
+        ("Notes", "/System/Applications/Notes.app"),
+        ("Messages", "/System/Applications/Messages.app"),
+        ("Mail", "/System/Applications/Mail.app"),
+        ("Finder", "/System/Library/CoreServices/Finder.app"),
+        ("Preview", "/System/Applications/Preview.app"),
+    ]
+    var db: OpaquePointer?
+    if sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
+        var stmt: OpaquePointer?
+        let sql = "INSERT OR REPLACE INTO clips (hash, text, copied, source, path) VALUES (?, ?, ?, ?, ?)"
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            for index in 0..<5000 {
+                let repeatCount = index % 10 == 0 ? 150 : 30
+                let text = "Clip \(index) " + String(repeating: "let value = Model(\(index)); ", count: repeatCount)
+                let hash = Array(SHA256.hash(data: Data(text.utf8)))
+                let src = sources[index % sources.count]
+                sqlite3_bind_blob(stmt, 1, hash, Int32(hash.count), transient)
+                sqlite3_bind_text(stmt, 2, text, Int32(text.utf8.count), transient)
+                sqlite3_bind_double(stmt, 3, fixedNow.timeIntervalSince1970 - Double(index) * 100)
+                sqlite3_bind_text(stmt, 4, src.0, Int32(src.0.utf8.count), transient)
+                sqlite3_bind_text(stmt, 5, src.1, Int32(src.1.utf8.count), transient)
+                sqlite3_step(stmt)
+                sqlite3_reset(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
+        sqlite3_close_v2(db)
+    }
+
+    var loadWall: [Double] = []
+    var loadWork: [Double] = []
+    var loaded: [AppEntry] = []
+    for _ in 0..<6 {
+        let i0 = instructions()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        loaded = await store.entries(at: fixedNow)
+        loadWall.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
+        loadWork.append(instructions() - i0)
+    }
+    print("clipboard rows loaded: \(loaded.count)")
+    report("5000 clips: store load", loadWall)
+    report("5000 clips: store load", loadWork, unit: "Minstr")
+
+    let clips = loaded
     let model = withDependencies { $0.snippetClient.clipboard = { clips } } operation: { LauncherModel() }
-    model.open(.clipboard)
-    while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(1)) }
-    benchSearch("5000 clips", model, rounds: 10)
+    var openWall: [Double] = []
+    var openWork: [Double] = []
+    for _ in 0..<4 {
+        model.leaveScope()
+        let i0 = instructions()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        model.open(.clipboard)
+        while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(1)) }
+        _ = model.filteredApps
+        openWall.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
+        openWork.append(instructions() - i0)
+    }
+    report("5000 clips: open + index", openWall)
+    report("5000 clips: open + index", openWork, unit: "Minstr")
+
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for query in ["", "clip 42", "Model(12", "value", "zzzz", "CLIP 999"] {
+        model.searchText = query
+        for item in model.filteredApps.prefix(50) {
+            for byte in "\(query)|\(item.id.rawValue)\n".utf8 {
+                hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+            }
+        }
+        for byte in "\(model.filteredApps.count)\n".utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+        }
+    }
+    print("digest clips: \(String(hash, radix: 16))")
+    model.searchText = ""
+
+    var typingWall: [Double] = []
+    var typingWork: [Double] = []
+    var arrows: [Double] = []
+    for _ in 0..<10 {
+        for query in queries {
+            let i0 = instructions()
+            typingWall.append(milliseconds {
+                model.searchText = query
+                model.searchChanged()
+                _ = model.filteredApps
+            })
+            typingWork.append(instructions() - i0)
+        }
+        model.searchText = ""
+        model.searchChanged()
+        for _ in 0..<10 {
+            arrows.append(milliseconds {
+                model.moveSelection(by: 1)
+                _ = model.filteredApps
+            })
+        }
+    }
+    report("5000 clips: keystroke", typingWall)
+    report("5000 clips: keystroke", typingWork, unit: "Minstr")
+    report("5000 clips: arrow key", arrows)
+}
+
+@MainActor
+func benchEmoji() async {
+    let liveEmoji = SnippetClient.liveValue.emoji
+    var scanWall: [Double] = []
+    var scanWork: [Double] = []
+    var items: [AppEntry] = []
+    for _ in 0..<5 {
+        let i0 = instructions()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        items = await liveEmoji()
+        scanWall.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
+        scanWork.append(instructions() - i0)
+    }
+    print("emoji count: \(items.count)")
+    report("emoji: scan first", [scanWall[0]])
+    report("emoji: scan first", [scanWork[0]], unit: "Minstr")
+    report("emoji: scan repeat", Array(scanWall.dropFirst()))
+    report("emoji: scan repeat", Array(scanWork.dropFirst()), unit: "Minstr")
+
+    let model = withDependencies { $0.snippetClient.emoji = liveEmoji } operation: { LauncherModel() }
+    model.show()
+    pump(0.05)
+    _ = NSApplication.shared
+    NSApp.setActivationPolicy(.accessory)
+    let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
+    host.setFrameSize(NSSize(width: 760, height: 480))
+    let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
+    window.contentView = host
+    window.orderBack(nil)
+    host.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+    pump(0.2)
+
+    var openWall: [Double] = []
+    var openWork: [Double] = []
+    for _ in 0..<4 {
+        model.leaveScope()
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        let i0 = instructions()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        model.open(.emoji)
+        while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(1)) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        openWall.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
+        openWork.append(instructions() - i0)
+    }
+    report("emoji: open grid first", [openWall[0]])
+    report("emoji: open grid first", [openWork[0]], unit: "Minstr")
+    report("emoji: open grid repeat", Array(openWall.dropFirst()))
+    report("emoji: open grid repeat", Array(openWork.dropFirst()), unit: "Minstr")
+
+    let emojiQueries = ["", "l", "lo", "lol", "fi", "fire", "ca", "can", "heart", "smi", "zzzz"]
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for query in emojiQueries {
+        model.searchText = query
+        for item in model.filteredApps.prefix(40) {
+            for byte in "\(query)|\(item.id.rawValue)\n".utf8 {
+                hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+            }
+        }
+        for byte in "\(model.filteredApps.count)\n".utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+        }
+    }
+    print("digest emoji: \(String(hash, radix: 16))")
+    model.searchText = ""
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+
+    var keyWall: [Double] = []
+    var keyWork: [Double] = []
+    for _ in 0..<10 {
+        for query in emojiQueries {
+            let i0 = instructions()
+            keyWall.append(milliseconds {
+                model.searchText = query
+                model.searchChanged()
+                _ = model.filteredApps
+            })
+            keyWork.append(instructions() - i0)
+        }
+    }
+    report("emoji: search keystroke", keyWall)
+    report("emoji: search keystroke", keyWork, unit: "Minstr")
+
+    model.searchText = ""
+    model.selection = model.filteredApps.first
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+
+    var scrollWall: [Double] = []
+    var scrollWork: [Double] = []
+    for _ in 0..<30 {
+        let i0 = instructions()
+        let wall = milliseconds {
+            model.moveSelection(rows: 1)
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+        }
+        scrollWall.append(wall)
+        scrollWork.append(instructions() - i0)
+    }
+    report("emoji: scroll row", scrollWall)
+    report("emoji: scroll row", scrollWork, unit: "Minstr")
+
+    var arrowWall: [Double] = []
+    var arrowWork: [Double] = []
+    for _ in 0..<20 {
+        let i0 = instructions()
+        let wall = milliseconds {
+            model.moveSelection(by: 1)
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            CATransaction.flush()
+        }
+        arrowWall.append(wall)
+        arrowWork.append(instructions() - i0)
+    }
+    report("emoji: arrow sideways", arrowWall)
+    report("emoji: arrow sideways", arrowWork, unit: "Minstr")
+
+    pump(0.3)
+    report("emoji: footprint, grid scrolled", [footprintMB()], unit: "MB")
+    model.panelDidClose()
+    window.contentView?.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+    pump(0.3)
+    report("emoji: footprint, after close", [footprintMB()], unit: "MB")
+    window.orderOut(nil)
+}
+
+if CommandLine.arguments.contains("--clipboard") {
+    await benchClipboard()
     exit(0)
 }
+if CommandLine.arguments.contains("--emoji") {
+    await benchEmoji()
+    exit(0)
+}
+let real = await makeModel(scanned)
 if CommandLine.arguments.contains("--menus") {
     await checkMenuScanner()
     exit(0)

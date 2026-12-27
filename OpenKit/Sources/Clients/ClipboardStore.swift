@@ -4,7 +4,7 @@ import SQLite3
 
 /// The text copied in the last week, in a private SQLite file. Opening the list reads all of it at
 /// once and searches it in memory, so no keystroke waits for the disk.
-actor ClipboardStore {
+public actor ClipboardStore {
     static let shared = ClipboardStore(url: .openSupportDirectory.appending(component: "clipboard.sqlite"))
 
     static let lifetime: TimeInterval = 7 * 24 * 60 * 60
@@ -17,11 +17,11 @@ actor ClipboardStore {
     private let url: URL
     private var connection: OpaquePointer?
 
-    init(url: URL) { self.url = url }
+    public init(url: URL) { self.url = url }
 
     isolated deinit { sqlite3_close_v2(connection) }
 
-    func add(_ text: String, sourceName: String?, sourceURL: URL?, at now: Date) {
+    public func add(_ text: String, sourceName: String?, sourceURL: URL?, at now: Date) {
         guard text.utf8.count <= Self.maximumLength, text.contains(where: { !$0.isWhitespace }) else { return }
         // Copying the same text again moves it to the top and restarts its week.
         run(
@@ -47,7 +47,7 @@ actor ClipboardStore {
     func removeAll() { run("DELETE FROM clips") }
 
     /// Newest first.
-    func entries(at now: Date) -> [AppEntry] {
+    public func entries(at now: Date) -> [AppEntry] {
         removeExpired(at: now)
         var entries: [AppEntry] = []
         run("SELECT id, substr(text, 1, \(Self.previewLength)), source, path FROM clips ORDER BY copied DESC LIMIT \(Self.maximumRows)") { _ in } row: { row in
@@ -64,7 +64,7 @@ actor ClipboardStore {
         return entries
     }
 
-    func fullText(_ id: Int64) -> String? {
+    public func fullText(_ id: Int64) -> String? {
         var text: String?
         run("SELECT text FROM clips WHERE id = ?") { sqlite3_bind_int64($0, 1, id) } row: { text = Self.string($0, 0) }
         return text

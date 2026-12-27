@@ -90,7 +90,12 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         if menuItem != nil { return Self.menuIconURL }
         if let command { return URL(string: "symbol:\(command.symbol)")! }
         if let item { return item.iconURL }
-        if let snippet { return snippet.kind == .emoji ? url : Self.clipIconURL }
+        if let snippet {
+            if snippet.kind == .emoji {
+                return URL(string: "emoji:\(snippet.text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? snippet.text)") ?? url
+            }
+            return Self.clipIconURL
+        }
         return setting?.iconURL ?? url
     }
 

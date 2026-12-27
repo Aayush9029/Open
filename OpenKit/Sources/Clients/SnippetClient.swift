@@ -204,6 +204,8 @@ enum EmojiIndexer {
     /// without pinning thousands of small heap allocations in malloc pages.
     private static let packed: [UInt8] = loadPacked()
 
+    private static let sharedEmojiURL = URL(string: "emoji:")!
+
     static func scan() -> [AppEntry] {
         var entries: [AppEntry] = []
         entries.reserveCapacity(2000)
@@ -226,35 +228,17 @@ enum EmojiIndexer {
                     ? String(decoding: UnsafeBufferPointer(start: base.advanced(by: kStart), count: kEnd - kStart), as: UTF8.self)
                     : ""
                 i = kEnd + 1
-                guard let url = Self.emojiURL(emoji) else { continue }
                 entries.append(AppEntry(
                     id: .init(rawValue: "emoji:\(emoji)"),
                     name: name,
                     bundleID: nil,
-                    url: url,
+                    url: sharedEmojiURL,
                     version: nil,
                     snippet: .init(kind: .emoji, text: emoji, keywords: keywords)
                 ))
             }
         }
         return entries
-    }
-
-    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
-
-    private static func emojiURL(_ emoji: String) -> URL? {
-        var bytes: [UInt8] = Array("emoji:".utf8)
-        bytes.reserveCapacity(6 + emoji.utf8.count * 3)
-        for b in emoji.utf8 {
-            if (b &- 0x30) < 10 || (b &- 0x41) < 26 || (b &- 0x61) < 26 {
-                bytes.append(b)
-            } else {
-                bytes.append(0x25)
-                bytes.append(hexDigits[Int(b >> 4)])
-                bytes.append(hexDigits[Int(b & 0x0F)])
-            }
-        }
-        return URL(string: String(decoding: bytes, as: UTF8.self))
     }
 
     private static func loadPacked() -> [UInt8] {

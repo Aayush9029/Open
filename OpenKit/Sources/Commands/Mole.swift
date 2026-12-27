@@ -39,12 +39,15 @@ enum Mole {
             atPath: file.path, contents: Data(script(tool: tool, name: name).utf8), attributes: [.posixPermissions: 0o700]
         )
         guard created else { return }
-        let configuration = NSWorkspace.OpenConfiguration()
-        if let ghostty = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") {
-            NSWorkspace.shared.open([file], withApplicationAt: ghostty, configuration: configuration)
-        } else {
-            NSWorkspace.shared.open(file, configuration: configuration)
+        guard let ghostty = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.mitchellh.ghostty") else {
+            NSWorkspace.shared.open(file)
+            return
         }
+        // Opening the file with Ghostty would make it ask for permission to run the script.
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.arguments = ["--quit-after-last-window-closed=true", "--window-save-state=never", "-e", file.path]
+        NSWorkspace.shared.openApplication(at: ghostty, configuration: configuration, completionHandler: nil)
     }
 
     static func script(tool: String, name: String) -> String {

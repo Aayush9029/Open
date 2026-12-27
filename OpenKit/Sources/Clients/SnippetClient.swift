@@ -124,8 +124,11 @@ private final class ClipboardRecorder {
 /// Reads the emoji names and search words that macOS ships for its own picker.
 enum EmojiIndexer {
     private static let root = "/System/Library/PrivateFrameworks/CoreEmoji.framework"
+    private static let cached: [AppEntry] = load()
 
-    static func scan() -> [AppEntry] {
+    static func scan() -> [AppEntry] { cached }
+
+    private static func load() -> [AppEntry] {
         let resources = URL(filePath: "\(root)/Resources")
         guard let names = plist(resources.appending(path: "en.lproj/AppleName.strings")) as? [String: String] else { return [] }
         let words = plist(resources.appending(path: "SearchModel-en/document_index.plist")) as? [String: [String: Any]] ?? [:]

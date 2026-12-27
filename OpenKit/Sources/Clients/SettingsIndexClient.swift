@@ -42,6 +42,9 @@ enum SettingsIndexer {
     /// Panes whose bundle carries only an internal name.
     private static let names = ["com.apple.Battery-Settings.extension": "Battery & Energy"]
 
+    /// Panes whose bundle carries only the generic extension icon.
+    private static let icons = ["com.apple.Battery-Settings.extension": URL(string: "symbol:battery.100percent#green")!]
+
     /// Common searches that Apple's own terms miss.
     private static let extraKeywords = [
         "com.apple.Appearance-Settings.extension": "dark mode light mode theme",
@@ -82,7 +85,7 @@ enum SettingsIndexer {
         func entry(_ title: String, id: String, url link: URL, keywords: String, isPane: Bool) -> AppEntry {
             AppEntry(
                 id: .init(rawValue: id), name: title, bundleID: id, url: link, version: nil,
-                setting: .init(pane: name, isPane: isPane, keywords: keywords, iconURL: url)
+                setting: .init(pane: name, isPane: isPane, keywords: keywords, iconURL: icons[bundleID] ?? url)
             )
         }
 

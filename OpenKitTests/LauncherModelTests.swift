@@ -335,6 +335,38 @@ struct LauncherModelTests {
         #expect(model.primaryAction == nil)
     }
 
+    @Test func uninstallOffersOnlyOwnAppsAndNeedsASecondReturn() async {
+        let performed = LockIsolated<[ScopeItem.Action]>([])
+        let system = AppEntry(id: "sys", name: "Chess", bundleID: "sys", url: URL(filePath: "/System/Applications/Chess.app"), version: nil)
+        await withDependencies {
+            $0.appIndexClient.scan = { _ in [] }
+            $0.scopeClient.perform = { action, _ in performed.withValue { $0.append(action) } }
+        } operation: {
+            let model = model([app("Raycast"), system])
+            model.launch(Command.uninstall.entry())
+            while !model.isScopeLoaded { await Task.yield() }
+            expectNoDifference(model.filteredApps.map(\.name), ["Raycast"])
+            model.submitSelected()
+            #expect(performed.value.isEmpty)
+            model.submitSelected()
+            while performed.value.isEmpty { await Task.yield() }
+            expectNoDifference(performed.value, [.trash(app("Raycast").url)])
+        }
+    }
+
+    @Test func linksRunOnlyConfetti() async {
+        let ran = LockIsolated<[Command]>([])
+        await withDependencies {
+            $0.commandClient.run = { command in ran.withValue { $0.append(command) } }
+        } operation: {
+            let model = model([])
+            for link in ["openapp://emptyTrash", "openapp://sleep", "https://confetti", "openapp://confetti"] { model.open(URL(string: link)!) }
+            while ran.value.isEmpty { await Task.yield() }
+            for _ in 0..<20 { await Task.yield() }
+            expectNoDifference(ran.value, [.confetti])
+        }
+    }
+
     @Test func clipboardScopeKeepsCopyOrderAndLeavesNoStats() async {
         let inserted = LockIsolated<[String]>([])
         func clip(_ text: String) -> AppEntry {

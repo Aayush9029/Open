@@ -37,7 +37,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     public let item: ScopeItem?
 
     public struct Snippet: Codable, Hashable, Sendable {
-        public enum Kind: String, Codable, Sendable { case emoji, clipboard }
+        public enum Kind: String, Codable, Sendable { case emoji, symbol, clipboard }
 
         public let kind: Kind
         public let text: String
@@ -88,20 +88,23 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     /// `symbol:` and `emoji:` icons are drawn, because these entries have no icon file.
     public var iconURL: URL {
         if menuItem != nil { return Self.menuIconURL }
-        if let command { return URL(string: "symbol:\(command.symbol)")! }
+        if let command { return command.iconURL }
         if let item { return item.iconURL }
         if let snippet {
+            if snippet.kind == .clipboard { return Self.clipURL }
             if snippet.kind == .emoji {
                 return URL(string: "emoji:\(snippet.text.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? snippet.text)") ?? url
             }
-            return Self.clipIconURL
+            return URL(string: "glyph:\(snippet.text)") ?? url
         }
         return setting?.iconURL ?? url
     }
 
-    public static let menuIconURL = URL(string: "symbol:filemenu.and.selection")!
+    /// Copied text says more than an icon in front of it.
+    public var hasIcon: Bool { snippet?.kind != .clipboard }
+
+    public static let menuIconURL = URL(string: "symbol:filemenu.and.selection#gray")!
     static let clipURL = URL(string: "clip:")!
-    private static let clipIconURL = URL(string: "symbol:text.alignleft")!
     private static let systemSettingsURL = URL(filePath: "/System/Applications/System Settings.app")
 
     /// Secondary text after the name: the settings page, or the menu path and its shortcut.

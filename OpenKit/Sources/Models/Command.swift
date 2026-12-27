@@ -7,8 +7,8 @@ public enum Command: String, Codable, CaseIterable, Sendable {
     case copyScreen, recordScreen, recordWindow, recordArea
     case toggleDarkMode, toggleDesktopIcons, keepAwake, lockScreen, startScreenSaver
     case sleepDisplays, sleep, emptyTrash, confetti
-    case emoji, clipboardHistory
-    case killProcess
+    case emoji, clipboardHistory, symbols, loremIpsum
+    case killProcess, openPorts, uninstall
     case pickColor
     case imagePNG, imageJPEG, imageHEIC, imageWebP, imageAVIF
     case imageHalf, imageRotate, imageFlipHorizontally, imageFlipVertically, imageMetadata
@@ -25,6 +25,9 @@ public enum Command: String, Codable, CaseIterable, Sendable {
         case .emoji: .emoji
         case .clipboardHistory: .clipboard
         case .killProcess: .processes
+        case .openPorts: .ports
+        case .uninstall: .uninstall
+        case .symbols: .symbols
         case .ipLocation: .network
         case .schedule: .schedule
         case .petalHistory: .transcripts
@@ -79,63 +82,76 @@ public enum Command: String, Codable, CaseIterable, Sendable {
     }
 
     public var group: CommandGroup { info.group }
-    var symbol: String { info.symbol }
+
+    /// Icons are `asset:` for a bundled picture, or `symbol:` with a tile color after `#`.
+    var iconURL: URL {
+        switch info.icon {
+        case "app:petal": PetalHistory.app
+        case "app:calendar": URL(filePath: "/System/Applications/Calendar.app")
+        default: URL(string: info.icon)!
+        }
+    }
+
     var keywords: String { info.keywords }
 
     /// The capture symbols are the ones in the toolbar of Apple's Screenshot app.
-    private var info: (group: CommandGroup, title: String, symbol: String, keywords: String) {
+    private var info: (group: CommandGroup, title: String, icon: String, keywords: String) {
         switch self {
-        case .captureArea: (.screenshots, "Capture Area", "rectangle.dashed", "take screenshot area selection region screen shot")
-        case .captureWindow: (.screenshots, "Capture Window", "macwindow", "take screenshot window screen shot")
-        case .captureScreen: (.screenshots, "Capture Full Screen", "menubar.dock.rectangle", "take screenshot screen shot entire display")
-        case .copyArea: (.screenshots, "Capture Area to Clipboard", "rectangle.dashed", "take screenshot area selection region screen shot copy")
-        case .copyWindow: (.screenshots, "Capture Window to Clipboard", "macwindow", "take screenshot window screen shot copy")
-        case .copyScreen: (.screenshots, "Capture Full Screen to Clipboard", "menubar.dock.rectangle", "take screenshot screen shot copy entire display")
-        case .recordScreen: (.screenshots, "Record Screen", "menubar.dock.rectangle.badge.record", "screen recording video capture entire display")
-        case .recordWindow: (.screenshots, "Record Window", "macwindow.badge.record", "screen recording window video capture")
-        case .recordArea: (.screenshots, "Record Area", "rectangle.dashed.badge.record", "screen recording area video capture selection region")
-        case .toggleDarkMode: (.system, "Toggle Dark Mode", "circle.lefthalf.filled", "darkmode light mode system appearance theme")
-        case .toggleDesktopIcons: (.system, "Show Desktop Icons", "menubar.rectangle", "toggle desktop show hide icons files")
-        case .keepAwake: (.system, "Keep Mac Awake", "cup.and.saucer.fill", "caffeinate prevent sleep amphetamine coffee")
-        case .lockScreen: (.system, "Lock Screen", "lock.fill", "lock mac")
-        case .startScreenSaver: (.system, "Start Screen Saver", "sparkles.tv.fill", "screensaver")
-        case .sleepDisplays: (.system, "Sleep Displays", "display", "turn off display screen monitor")
-        case .sleep: (.system, "Sleep", "moon.zzz.fill", "sleep mac suspend")
-        case .emptyTrash: (.system, "Empty Trash", "trash.fill", "bin delete")
-        case .confetti: (.system, "Confetti", "party.popper.fill", "celebrate party")
-        case .emoji: (.text, "Emoji & Symbols", "face.smiling.fill", "emoticon picker smiley")
-        case .clipboardHistory: (.text, "Clipboard History", "list.clipboard.fill", "copied paste pasteboard")
-        case .killProcess: (.processes, "Kill Process", "xmark.octagon.fill", "quit force quit end task activity monitor cpu memory")
-        case .pickColor: (.colors, "Pick Color", "eyedropper", "color picker colour hex eyedropper")
-        case .imagePNG: (.images, "Convert Image to PNG", "photo.fill", "image modification format images")
-        case .imageJPEG: (.images, "Convert Image to JPEG", "photo.fill", "image modification format images jpg")
-        case .imageHEIC: (.images, "Convert Image to HEIC", "photo.fill", "image modification format images")
-        case .imageWebP: (.images, "Convert Image to WebP", "photo.fill", "image modification format images")
-        case .imageAVIF: (.images, "Convert Image to AVIF", "photo.fill", "image modification format images")
-        case .imageHalf: (.images, "Scale Image to 50%", "arrow.down.right.and.arrow.up.left", "image modification resize images half smaller")
-        case .imageRotate: (.images, "Rotate Image", "rotate.right.fill", "image modification turn images")
-        case .imageFlipHorizontally: (.images, "Flip Image Horizontally", "arrow.left.and.right", "image modification mirror images")
-        case .imageFlipVertically: (.images, "Flip Image Vertically", "arrow.up.and.down", "image modification mirror images")
-        case .imageMetadata: (.images, "Remove Image Metadata", "tag.slash.fill", "image modification strip exif location images")
-        case .imageBackground: (.images, "Remove Image Background", "person.crop.rectangle.fill", "image modification cutout transparent images")
-        case .ipLocation: (.network, "IP Location", "network", "ip address geolocation my ip lookup domain")
-        case .schedule: (.calendar, "My Schedule", "calendar", "calendar events meetings agenda today tomorrow")
-        case .joinMeeting: (.calendar, "Join Next Meeting", "video.fill", "calendar event call zoom google meet teams")
-        case .petalPaste: (.petal, "Paste Last Transcription", "doc.on.clipboard.fill", "petal last history voice dictation transcript")
-        case .petalCopy: (.petal, "Copy Last Transcription", "doc.on.doc.fill", "petal last history voice dictation transcript")
-        case .petalHistory: (.petal, "Search Transcriptions", "text.magnifyingglass", "petal history voice dictation transcripts")
-        case .petalStart: (.petal, "Start Dictation", "mic.fill", "petal start recording voice transcribe")
-        case .petalStop: (.petal, "Stop Dictation", "stop.fill", "petal stop recording voice transcribe")
-        case .cleanShotAll: (.cleanShot, "CleanShot All in One", "camera.viewfinder", "capture screenshot")
-        case .cleanShotArea: (.cleanShot, "CleanShot Capture Area", "rectangle.dashed", "take screenshot")
-        case .cleanShotPreviousArea: (.cleanShot, "CleanShot Capture Previous Area", "arrow.counterclockwise", "take screenshot again")
-        case .cleanShotWindow: (.cleanShot, "CleanShot Capture Window", "macwindow", "take screenshot")
-        case .cleanShotScreen: (.cleanShot, "CleanShot Capture Full Screen", "menubar.dock.rectangle", "take screenshot fullscreen")
-        case .cleanShotScrolling: (.cleanShot, "CleanShot Scrolling Capture", "arrow.up.and.down.square.fill", "take screenshot long page")
-        case .cleanShotText: (.cleanShot, "CleanShot Capture Text", "text.viewfinder", "ocr recognize copy")
-        case .cleanShotRecord: (.cleanShot, "CleanShot Record Screen", "record.circle", "screen recording video gif")
-        case .cleanShotHistory: (.cleanShot, "CleanShot History", "clock.arrow.circlepath", "recent captures")
-        case .cleanShotAnnotate: (.cleanShot, "CleanShot Open from Clipboard", "pencil.and.outline", "annotate edit")
+        case .captureArea: (.screenshots, "Capture Area", "symbol:rectangle.dashed#blue", "take screenshot area selection region screen shot")
+        case .captureWindow: (.screenshots, "Capture Window", "symbol:macwindow#blue", "take screenshot window screen shot")
+        case .captureScreen: (.screenshots, "Capture Full Screen", "symbol:menubar.dock.rectangle#blue", "take screenshot screen shot entire display")
+        case .copyArea: (.screenshots, "Capture Area to Clipboard", "symbol:rectangle.dashed#teal", "take screenshot area selection region screen shot copy")
+        case .copyWindow: (.screenshots, "Capture Window to Clipboard", "symbol:macwindow#teal", "take screenshot window screen shot copy")
+        case .copyScreen: (.screenshots, "Capture Full Screen to Clipboard", "symbol:menubar.dock.rectangle#teal", "take screenshot screen shot copy entire display")
+        case .recordScreen: (.screenshots, "Record Screen", "symbol:menubar.dock.rectangle.badge.record#red", "screen recording video capture entire display")
+        case .recordWindow: (.screenshots, "Record Window", "symbol:macwindow.badge.record#red", "screen recording window video capture")
+        case .recordArea: (.screenshots, "Record Area", "symbol:rectangle.dashed.badge.record#red", "screen recording area video capture selection region")
+        case .toggleDarkMode: (.system, "Toggle Dark Mode", "symbol:circle.lefthalf.filled#indigo", "darkmode light mode system appearance theme")
+        case .toggleDesktopIcons: (.system, "Show Desktop Icons", "asset:desktop-icons", "toggle desktop show hide icons files")
+        case .keepAwake: (.system, "Keep Mac Awake", "symbol:cup.and.saucer.fill#brown", "caffeinate prevent sleep amphetamine coffee")
+        case .lockScreen: (.system, "Lock Screen", "symbol:lock.fill#orange", "lock mac")
+        case .startScreenSaver: (.system, "Start Screen Saver", "symbol:sparkles.tv.fill#purple", "screensaver")
+        case .sleepDisplays: (.system, "Sleep Displays", "symbol:display#cyan", "turn off display screen monitor")
+        case .sleep: (.system, "Sleep", "symbol:moon.zzz.fill#indigo", "sleep mac suspend")
+        case .emptyTrash: (.system, "Empty Trash", "symbol:trash.fill#red", "bin delete")
+        case .confetti: (.system, "Confetti", "symbol:party.popper.fill#pink", "celebrate party")
+        case .emoji: (.text, "Emoji & Symbols", "symbol:face.smiling.inverse#yellow", "emoticon picker smiley")
+        case .clipboardHistory: (.text, "Clipboard History", "symbol:list.clipboard.fill#orange", "copied paste pasteboard")
+        case .killProcess: (.processes, "Kill Process", "asset:kill-process", "quit force quit end task activity monitor cpu memory")
+        case .pickColor: (.colors, "Pick Color", "asset:color-picker", "color picker colour hex eyedropper")
+        case .imagePNG: (.images, "Convert Image to PNG", "asset:image-convert", "image modification format images")
+        case .imageJPEG: (.images, "Convert Image to JPEG", "asset:image-convert", "image modification format images jpg")
+        case .imageHEIC: (.images, "Convert Image to HEIC", "asset:image-convert", "image modification format images")
+        case .imageWebP: (.images, "Convert Image to WebP", "asset:image-convert", "image modification format images")
+        case .imageAVIF: (.images, "Convert Image to AVIF", "asset:image-convert", "image modification format images")
+        case .imageHalf: (.images, "Scale Image to 50%", "asset:image-scale", "image modification resize images half smaller")
+        case .imageRotate: (.images, "Rotate Image", "asset:image-rotate", "image modification turn images")
+        case .imageFlipHorizontally: (.images, "Flip Image Horizontally", "asset:image-flip", "image modification mirror images")
+        case .imageFlipVertically: (.images, "Flip Image Vertically", "asset:image-flip", "image modification mirror images")
+        case .imageMetadata: (.images, "Remove Image Metadata", "asset:image-tool", "image modification strip exif location images")
+        case .imageBackground: (.images, "Remove Image Background", "asset:image-background", "image modification cutout transparent images")
+        case .ipLocation: (.network, "IP Location", "asset:ip-location", "ip address geolocation my ip lookup domain")
+        case .schedule: (.calendar, "My Schedule", "app:calendar", "calendar events meetings agenda today tomorrow")
+        case .joinMeeting: (.calendar, "Join Next Meeting", "symbol:video.fill#green", "calendar event call zoom google meet teams")
+        case .petalPaste: (.petal, "Paste Last Transcription", "app:petal", "petal last history voice dictation transcript")
+        case .petalCopy: (.petal, "Copy Last Transcription", "app:petal", "petal last history voice dictation transcript")
+        case .petalHistory: (.petal, "Search Transcriptions", "app:petal", "petal history voice dictation transcripts")
+        case .petalStart: (.petal, "Start Dictation", "app:petal", "petal start recording voice transcribe")
+        case .petalStop: (.petal, "Stop Dictation", "app:petal", "petal stop recording voice transcribe")
+        case .openPorts: (.processes, "Open Ports", "asset:ports", "kill port manager listening localhost server tcp process")
+        case .uninstall: (.system, "Uninstall App", "symbol:xmark.app.fill#red", "delete remove application trash")
+        case .symbols: (.text, "Search SF Symbols", "asset:sf-symbols", "icons glyphs apple")
+        case .loremIpsum: (.text, "Paste Lorem Ipsum", "asset:lorem-ipsum", "placeholder dummy text paragraph")
+        case .cleanShotAll: (.cleanShot, "CleanShot All in One", "asset:cleanshot-all", "capture screenshot")
+        case .cleanShotArea: (.cleanShot, "CleanShot Capture Area", "asset:cleanshot-area", "take screenshot")
+        case .cleanShotPreviousArea: (.cleanShot, "CleanShot Capture Previous Area", "asset:cleanshot-previous", "take screenshot again")
+        case .cleanShotWindow: (.cleanShot, "CleanShot Capture Window", "asset:cleanshot-window", "take screenshot")
+        case .cleanShotScreen: (.cleanShot, "CleanShot Capture Full Screen", "asset:cleanshot-screen", "take screenshot fullscreen")
+        case .cleanShotScrolling: (.cleanShot, "CleanShot Scrolling Capture", "asset:cleanshot-scrolling", "take screenshot long page")
+        case .cleanShotText: (.cleanShot, "CleanShot Capture Text", "asset:cleanshot-text", "ocr recognize copy")
+        case .cleanShotRecord: (.cleanShot, "CleanShot Record Screen", "asset:cleanshot-record", "screen recording video gif")
+        case .cleanShotHistory: (.cleanShot, "CleanShot History", "asset:cleanshot-history", "recent captures")
+        case .cleanShotAnnotate: (.cleanShot, "CleanShot Open from Clipboard", "asset:cleanshot-annotate", "annotate edit")
         }
     }
 
@@ -150,10 +166,10 @@ public enum Command: String, Codable, CaseIterable, Sendable {
 
 /// What the panel searches.
 public enum Scope: Sendable {
-    case root, emoji, clipboard, processes, network, schedule, transcripts
+    case root, emoji, symbols, clipboard, processes, ports, uninstall, network, schedule, transcripts
 
-    /// Emoji show as a grid of squares, everything else as a list.
-    public var columns: Int { self == .emoji ? 12 : 1 }
+    /// Emoji and symbols show as a grid of squares, everything else as a list.
+    public var columns: Int { self == .emoji || self == .symbols ? 12 : 1 }
 
     public var title: String {
         switch self {
@@ -161,6 +177,9 @@ public enum Scope: Sendable {
         case .emoji: "Emoji & Symbols"
         case .clipboard: "Clipboard History"
         case .processes: "Processes"
+        case .ports: "Listening Ports"
+        case .uninstall: "Installed Apps"
+        case .symbols: "SF Symbols"
         case .network: "IP Location"
         case .schedule: "Today and Tomorrow"
         case .transcripts: "Transcriptions"
@@ -173,6 +192,9 @@ public enum Scope: Sendable {
         case .emoji: "Search emoji"
         case .clipboard: "Search clipboard history"
         case .processes: "Search processes"
+        case .ports: "Search ports and processes"
+        case .uninstall: "Search apps to uninstall"
+        case .symbols: "Search symbols"
         case .network: "Enter an IP address or domain"
         case .schedule: "Search events"
         case .transcripts: "Search transcriptions"
@@ -184,7 +206,8 @@ public enum Scope: Sendable {
         case .clipboard: ("No Clipboard History", "list.clipboard", "Text you copy will appear here.")
         case .schedule: ("No Upcoming Events", "calendar", "Nothing is scheduled for today or tomorrow. If that’s wrong, check calendar access in System Settings.")
         case .transcripts: ("No Transcriptions", "waveform", "Text you dictate with Petal will appear here.")
-        case .root, .emoji, .processes, .network: ("No Results", "magnifyingglass", "")
+        case .ports: ("No Open Ports", "network", "None of your processes is listening on a port.")
+        case .root, .emoji, .symbols, .processes, .uninstall, .network: ("No Results", "magnifyingglass", "")
         }
     }
 }

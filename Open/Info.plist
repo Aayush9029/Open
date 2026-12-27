@@ -30,6 +30,17 @@
     <string>Open pastes the transcriptions that Petal saves in Documents.</string>
     <key>NSLocationUsageDescription</key>
     <string>Open works out how long it takes to get to your next event.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>openapp</string>
+            </array>
+        </dict>
+    </array>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Aayush Pokharel. All rights reserved.</string>
 </dict>

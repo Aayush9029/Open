@@ -11,6 +11,7 @@ extension PrimaryAction {
         case .paste: "Paste"
         case .copy: "Copy"
         case .quit: "Quit"
+        case .uninstall: "Uninstall"
         }
     }
 
@@ -21,6 +22,7 @@ extension PrimaryAction {
         case .openSetting: "Open in System Settings"
         case .run: "Run Command"
         case .quit: "Quit Process"
+        case .uninstall: "Move to Trash"
         case .open, .join, .paste, .copy: title
         }
     }

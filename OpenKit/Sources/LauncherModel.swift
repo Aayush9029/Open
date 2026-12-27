@@ -29,6 +29,7 @@ public final class LauncherModel {
             let wasBatching = isNotifyingBatch
             isNotifyingBatch = true
             if scope == .network { updateLookup() }
+            calculation = scope == .root ? Calculator.entry(for: searchText) : nil
             searchChanged()
             isNotifyingBatch = wasBatching
             notifyObservers()
@@ -70,6 +71,7 @@ public final class LauncherModel {
     public private(set) var isScopeLoaded = false {
         didSet { if isScopeLoaded != oldValue { notifyObservers() } }
     }
+    @ObservationIgnored private var calculation: AppEntry?
     /// The address or domain that the network list shows instead of this Mac's own address.
     private var lookupHost: String?
     @ObservationIgnored private var lookup: Task<Void, Never>?
@@ -191,6 +193,11 @@ public final class LauncherModel {
     }
 
     public var filteredApps: [AppEntry] {
+        let results = searchResults
+        return calculation.map { [$0] + results } ?? results
+    }
+
+    private var searchResults: [AppEntry] {
         _ = sharedChangeToken
         refreshSharedIfNeeded()
         let now = date.now
@@ -309,22 +316,28 @@ public final class LauncherModel {
     public func confirmationPrompt(for app: AppEntry) -> String? {
         guard pendingConfirmation == app.id else { return nil }
         if case .quit? = app.item?.action { return "Return to quit · ⌥ Return to force quit" }
+        if case .trash? = app.item?.action { return "Return again to move it to the Trash" }
         return "Return again to confirm. You can’t undo this."
     }
 
     private func needsConfirmation(_ app: AppEntry) -> Bool {
-        if case .quit? = app.item?.action { return true }
-        return app.command == .emptyTrash
+        switch app.item?.action {
+        case .quit, .trash: return true
+        default: return app.command == .emptyTrash
+        }
     }
 
+    /// Acts on a row and reloads its list, which stays open.
     private func quit(_ app: AppEntry, _ action: ScopeItem.Action) {
         pendingConfirmation = nil
+        let openScope = scope
         Task { [scopeClient] in
-            await scopeClient.perform(action, app.name)
+            await scopeClient.perform(action, app.item?.processName ?? app.name)
+            if case .trash = action { await reindex() }
             try? await Task.sleep(for: .milliseconds(400))
-            let items = await scopeClient.processes()
-            guard scope == .processes else { return }
-            scopeItems = processSort.sorted(items)
+            let items = await items(for: openScope)
+            guard scope == openScope else { return }
+            scopeItems = items
             if !items.contains(where: { $0.id == selection?.id }) { searchChanged() }
         }
     }
@@ -346,7 +359,7 @@ public final class LauncherModel {
             pendingConfirmation = app.id
             return
         }
-        if let action = app.item?.action, case .quit = action { return quit(app, action) }
+        if let action = app.item?.action, needsConfirmation(app) { return quit(app, action) }
         recordLaunch(app)
         if let scope = app.command?.scope {
             open(scope)
@@ -421,26 +434,46 @@ public final class LauncherModel {
             searchText = ""
             searchChanged()
         }
-        Task { [snippetClient, scopeClient, calendarClient] in
-            let items: [AppEntry]
-            switch newScope {
-            case .root: items = []
-            case .emoji: items = await snippetClient.emoji()
-            case .clipboard: items = await snippetClient.clipboard()
-            case .processes: items = await scopeClient.processes()
-            case .transcripts: items = await scopeClient.transcripts()
-            case .network: items = await scopeClient.network(nil)
-            case .schedule:
-                await calendarClient.requestAccess()
-                items = await calendarClient.upcoming().map(Self.entry)
-            }
+        Task {
+            let items = await items(for: newScope)
             guard scope == newScope, !isScopeLoaded, lookupHost == nil else { return }
             batchObservers {
-                scopeItems = newScope == .processes && processSort != .cpu ? processSort.sorted(items) : items
+                scopeItems = items
                 isScopeLoaded = true
                 searchChanged()
             }
         }
+    }
+
+    private func items(for scope: Scope) async -> [AppEntry] {
+        switch scope {
+        case .root: return []
+        case .emoji: return await snippetClient.emoji()
+        case .symbols: return await scopeClient.symbols()
+        case .clipboard: return await snippetClient.clipboard()
+        case .processes:
+            let items = await scopeClient.processes()
+            return processSort == .cpu ? items : processSort.sorted(items)
+        case .ports: return await scopeClient.ports()
+        case .uninstall: return appIndex.filter { !$0.url.path.hasPrefix("/System/") }.map(Self.uninstallEntry)
+        case .transcripts: return await scopeClient.transcripts()
+        case .network: return await scopeClient.network(nil)
+        case .schedule:
+            await calendarClient.requestAccess()
+            return await calendarClient.upcoming().map(Self.entry)
+        }
+    }
+
+    private static func uninstallEntry(_ app: AppEntry) -> AppEntry {
+        .item(id: "uninstall:\(app.url.path)", name: app.name, ScopeItem(
+            action: .trash(app.url), iconURL: app.url, detail: app.version.map { "Version \($0)" }
+        ))
+    }
+
+    /// Runs `openapp://confetti`. Any website can open such a link, so nothing else is allowed here.
+    public func open(_ url: URL) {
+        guard url.scheme == "openapp", url.host() == "confetti" else { return }
+        Task { [commandClient] in await commandClient.run(.confetti) }
     }
 
     public func sortProcesses(by sort: ProcessSort) {
@@ -492,10 +525,10 @@ public final class LauncherModel {
         let hasCall = event.meetingURL != nil
         return .item(id: "event:\(event.id):\(event.start.timeIntervalSince1970)", name: event.title, ScopeItem(
             action: .open(event.url),
-            iconURL: URL(string: hasCall ? "symbol:video.fill" : "symbol:calendar")!,
+            iconURL: URL(string: hasCall ? "symbol:video.fill#green" : "symbol:calendar#red")!,
             detail: [time, event.place].compactMap(\.self).joined(separator: " · "),
             sourceName: hasCall ? ScopeItem.joinTitle : nil,
-            sourceURL: hasCall ? URL(string: "symbol:arrow.up.right") : nil
+            sourceURL: hasCall ? URL(string: "symbol:arrow.up.right#blue") : nil
         ))
     }
 

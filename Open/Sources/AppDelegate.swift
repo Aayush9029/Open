@@ -38,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        urls.forEach { model?.open($0) }
+    }
+
     private func showSettings(model: LauncherModel) {
         let content = NSHostingView(rootView: SettingsView(model: model))
         windowClient.showSettings(content)

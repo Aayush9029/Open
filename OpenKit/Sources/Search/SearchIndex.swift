@@ -314,7 +314,7 @@ struct SearchIndex {
                     aliasInfo: aliasInfo
                 )
             } else if let snippet = app.snippet {
-                if snippet.kind == .emoji {
+                if snippet.kind != .clipboard {
                     pureText = false
                     addWord(
                         entryIndex: entryIndex, titleText: app.name, kwText: snippet.keywords,

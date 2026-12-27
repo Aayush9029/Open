@@ -59,7 +59,7 @@ enum NetworkLookup {
         var address = host
         if let host, !isAddress(host) {
             address = await Task.detached { resolve(host) }.value
-            guard address != nil else { return [fact("Host not found", host, symbol: "exclamationmark.triangle.fill")] }
+            guard address != nil else { return [fact("Host not found", host, symbol: "exclamationmark.triangle.fill#yellow")] }
         }
         var components = URLComponents(string: "https://api.ipapi.is/")!
         if let address { components.queryItems = [URLQueryItem(name: "q", value: address)] }
@@ -67,8 +67,8 @@ enum NetworkLookup {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let response = try? await URLSession.shared.data(for: request).0
         var facts = response.flatMap { try? JSONDecoder().decode(Response.self, from: $0) }.map(entries)
-            ?? [fact("Lookup failed", "Check your internet connection", symbol: "wifi.exclamationmark")]
-        if host == nil, let local = localAddress() { facts.insert(fact("Local IP", local, symbol: "house.fill"), at: min(1, facts.count)) }
+            ?? [fact("Lookup failed", "Check your internet connection", symbol: "wifi.exclamationmark#yellow")]
+        if host == nil, let local = localAddress() { facts.insert(fact("Local IP", local, symbol: "house.fill#green"), at: min(1, facts.count)) }
         return facts
     }
 
@@ -77,17 +77,17 @@ enum NetworkLookup {
         let where_ = [response.city ?? place?.city, response.region ?? place?.state, response.country ?? place?.country]
             .compactMap(\.self).joined(separator: ", ")
         var result = [
-            response.ip.map { fact("IP Address", $0, symbol: "network") },
-            where_.isEmpty ? nil : fact("Location", where_, symbol: "mappin.and.ellipse"),
-            response.company?.value.map { fact("Company", $0, symbol: "building.2.fill") },
-            response.asn?.value.map { fact("Network", $0, symbol: "point.3.connected.trianglepath.dotted") },
-            response.hostname.map { fact("Host Name", $0, symbol: "server.rack") },
-            (response.timezone ?? place?.timezone).map { fact("Time Zone", $0, symbol: "clock.fill") },
+            response.ip.map { fact("IP Address", $0, symbol: "network#blue") },
+            where_.isEmpty ? nil : fact("Location", where_, symbol: "mappin.and.ellipse#red"),
+            response.company?.value.map { fact("Company", $0, symbol: "building.2.fill#brown") },
+            response.asn?.value.map { fact("Network", $0, symbol: "point.3.connected.trianglepath.dotted#purple") },
+            response.hostname.map { fact("Host Name", $0, symbol: "server.rack#indigo") },
+            (response.timezone ?? place?.timezone).map { fact("Time Zone", $0, symbol: "clock.fill#orange") },
         ].compactMap(\.self)
         if let latitude = response.lat ?? place?.latitude, let longitude = response.lon ?? place?.longitude {
-            result.append(fact("Coordinates", "\(latitude), \(longitude)", symbol: "location.fill"))
+            result.append(fact("Coordinates", "\(latitude), \(longitude)", symbol: "location.fill#teal"))
             if let map = URL(string: "https://maps.apple.com/?ll=\(latitude),\(longitude)&z=10") {
-                result.append(.item(id: "fact:map", name: "Show in Maps", ScopeItem(action: .open(map), iconURL: URL(string: "symbol:map.fill")!)))
+                result.append(.item(id: "fact:map", name: "Show in Maps", ScopeItem(action: .open(map), iconURL: URL(string: "symbol:map.fill#green")!)))
             }
         }
         return result

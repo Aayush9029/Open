@@ -187,7 +187,7 @@ private struct CommandsPane: View {
                             Text(group.title)
                             Text(group.summary).settingDescription()
                         } icon: {
-                            Image(systemName: group.symbol)
+                            AppIconView(url: group.iconURL).frame(width: 26, height: 26)
                         }
                     }
                 }

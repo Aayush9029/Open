@@ -65,6 +65,7 @@ let project = Project(
             bundleId: "art.aayush.OpenUI",
             deploymentTargets: deploymentTargets,
             infoPlist: .default,
+            resources: ["OpenUI/Resources/**"],
             buildableFolders: ["OpenUI/Sources"],
             dependencies: [
                 .target(name: "OpenKit"),

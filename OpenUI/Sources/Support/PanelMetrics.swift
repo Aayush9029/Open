@@ -7,7 +7,7 @@ enum PanelMetrics {
     static let edge: CGFloat = 8
     /// From a highlight to its content, and from an icon to its text.
     static let padding: CGFloat = 12
-    static let iconSize: CGFloat = 22
+    static let iconSize: CGFloat = 24
     static let content = edge + padding
     static let text = content + iconSize + padding
     static let highlightRadius: CGFloat = 10

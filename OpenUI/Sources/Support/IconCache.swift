@@ -155,6 +155,15 @@ public final class IconCache {
         return image
     }
 
+    /// Drawn in the text color, so light and dark mode each have their own.
+    func glyph(_ name: String, points: Int, isDark: Bool) -> CGImage? {
+        let key = "\(points):\(isDark):\(name)" as NSString
+        if let cached = emojiCache.object(forKey: key) { return cached }
+        guard let image = Self.draw(points: points, { IconTile.drawGlyph(name, in: $0, color: isDark ? .white : .black) }) else { return nil }
+        emojiCache.setObject(image, forKey: key)
+        return image
+    }
+
     public func clearEmojiCache() {
         emojiCache.removeAllObjects()
     }
@@ -176,8 +185,8 @@ public final class IconCache {
         for app in apps {
             guard !Task.isCancelled else { return }
             let url = app.iconURL
-            persistentKeys.insert(Key(url: url, points: 22))
-            _ = icon(for: url, points: 22)
+            persistentKeys.insert(Key(url: url, points: Int(PanelMetrics.iconSize)))
+            _ = icon(for: url, points: Int(PanelMetrics.iconSize))
             await Task.yield()
         }
         // Decoding full-size icons leaves megabytes of freed heap pages that count as our memory.
@@ -215,6 +224,16 @@ public final class IconCache {
     }
 
     private static func render(_ url: URL, points: Int) -> CGImage? {
+        draw(points: points) { bounds in
+            switch url.scheme {
+            case "symbol": IconTile.drawSymbol(url.absoluteString.replacing("symbol:", with: ""), in: bounds)
+            case "asset": IconTile.drawAsset(url.absoluteString.replacing("asset:", with: ""), in: bounds)
+            default: NSWorkspace.shared.icon(forFile: url.path).draw(in: bounds)
+            }
+        }
+    }
+
+    private static func draw(points: Int, _ body: (NSRect) -> Void) -> CGImage? {
         let pixels = points * 2
         guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
@@ -225,36 +244,8 @@ public final class IconCache {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         context.imageInterpolation = .high
-        let bounds = NSRect(x: 0, y: 0, width: pixels, height: pixels)
-        if url.scheme == "symbol" {
-            drawSymbol(url.absoluteString.replacing("symbol:", with: ""), in: bounds)
-        } else {
-            NSWorkspace.shared.icon(forFile: url.path).draw(in: bounds)
-        }
+        body(NSRect(x: 0, y: 0, width: pixels, height: pixels))
         NSGraphicsContext.restoreGraphicsState()
-
         return bitmap.cgImage
-    }
-
-    /// A white symbol on a gray tile, in the proportions of the System Settings icons.
-    private static func drawSymbol(_ name: String, in bounds: NSRect) {
-        let tile = bounds.insetBy(dx: bounds.width * 0.09, dy: bounds.height * 0.09)
-        NSColor.systemGray.setFill()
-        NSBezierPath(roundedRect: tile, xRadius: tile.width * 0.24, yRadius: tile.width * 0.24).fill()
-        let configuration = NSImage.SymbolConfiguration(pointSize: bounds.height * 0.46, weight: .medium)
-            .applying(.init(paletteColors: [.white]))
-        guard let symbol = symbol(name)?
-            .withSymbolConfiguration(configuration) else { return }
-        symbol.draw(at: NSPoint(x: bounds.midX - symbol.size.width / 2, y: bounds.midY - symbol.size.height / 2),
-                    from: .zero, operation: .sourceOver, fraction: 1)
-    }
-
-    /// Apple's Screenshot app draws "record window" with a symbol that isn't public.
-    private static func symbol(_ name: String) -> NSImage? {
-        if let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) { return image }
-        let selector = Selector(("imageWithPrivateSystemSymbolName:accessibilityDescription:"))
-        if NSImage.responds(to: selector),
-           let image = NSImage.perform(selector, with: name, with: nil)?.takeUnretainedValue() as? NSImage { return image }
-        return NSImage(systemSymbolName: name.replacing(".badge.record", with: ""), accessibilityDescription: nil)
     }
 }

@@ -297,11 +297,11 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) async {
     save("7-actions")
     press("H", code: 4, modifiers: [.command, .shift])
     save("8-hidden")
-    for query in ["night", "export", "find", "wi", "dock", "capture", "record", "dark", "desktop", "sleep", "image", "kill", "color"] {
+    for query in ["night", "export", "find", "wi", "dock", "capture", "record", "dark", "desktop", "sleep", "image", "kill", "color", "screen", "12*7", "e"] {
         model.searchText = query
         save("6-\(query)")
     }
-    for (scope, query) in [(Scope.emoji, "lol"), (.clipboard, "model"), (.processes, "finder"), (.network, "toronto"), (.schedule, "lunch"), (.transcripts, "reply")] {
+    for (scope, query) in [(Scope.emoji, "lol"), (.symbols, "calendar"), (.ports, ""), (.uninstall, ""), (.clipboard, "model"), (.processes, "finder"), (.network, "toronto"), (.schedule, "lunch"), (.transcripts, "reply")] {
         model.open(scope)
         while !model.isScopeLoaded { try? await Task.sleep(for: .milliseconds(5)) }
         save("9-\(scope)")

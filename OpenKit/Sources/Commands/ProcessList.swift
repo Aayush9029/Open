@@ -3,7 +3,7 @@ import Darwin
 
 /// This user's processes, busiest first. Processes of the system need an administrator to quit.
 enum ProcessList {
-    private static let terminalIconURL = URL(string: "symbol:terminal.fill")!
+    private static let terminalIconURL = URL(string: "symbol:terminal.fill#graphite")!
 
     nonisolated static func scan() async -> [AppEntry] {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_UID, Int32(getuid())]
@@ -132,9 +132,7 @@ enum ProcessList {
     /// The system reuses process numbers, so this first makes sure that the name still fits.
     @MainActor
     static func quit(_ pid: Int32, name: String, isForced: Bool) {
-        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        guard length > 0, URL(filePath: String(decoding: buffer.prefix(Int(length)), as: UTF8.self)).lastPathComponent == name else {
+        guard path(pid).map({ URL(filePath: $0).lastPathComponent }) == name else {
             return HUD.show("\(name) can’t be quit", symbol: "exclamationmark.triangle.fill")
         }
         if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy != .prohibited {
@@ -142,5 +140,15 @@ enum ProcessList {
         } else {
             kill(pid, isForced ? SIGKILL : SIGTERM)
         }
+    }
+
+    static func path(_ pid: Int32) -> String? {
+        var buffer = [UInt8](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return length > 0 ? String(decoding: buffer.prefix(Int(length)), as: UTF8.self) : nil
+    }
+
+    static func iconURL(path: String) -> URL {
+        path.range(of: ".app/").map { URL(filePath: String(path[..<$0.lowerBound]) + ".app") } ?? terminalIconURL
     }
 }

@@ -8,8 +8,8 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
         switch self {
         case .screenshots: "Screenshots"
         case .system: "System"
-        case .text: "Emoji and Clipboard"
-        case .processes: "Kill Process"
+        case .text: "Emoji, Clipboard and Text"
+        case .processes: "Processes and Ports"
         case .colors: "Color Picker"
         case .images: "Image Conversion"
         case .network: "IP Location"
@@ -22,9 +22,9 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
     public var summary: String {
         switch self {
         case .screenshots: "Capture or record an area, a window or the screen"
-        case .system: "Dark mode, desktop icons, sleep, lock and Trash"
-        case .text: "Paste emoji and text you copied"
-        case .processes: "Find and quit running processes"
+        case .system: "Dark mode, desktop icons, sleep, lock, uninstall and Trash"
+        case .text: "Paste emoji, symbols, placeholder text and text you copied"
+        case .processes: "Quit processes, and free the ports they use"
         case .colors: "Copy a color from anywhere on the screen"
         case .images: "Convert, scale and turn images"
         case .network: "Look up your own or another IP address"
@@ -34,19 +34,21 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    public var symbol: String {
-        switch self {
-        case .screenshots: "camera.viewfinder"
-        case .system: "gearshape.fill"
-        case .text: "face.smiling.fill"
-        case .processes: "xmark.octagon.fill"
-        case .colors: "eyedropper"
-        case .images: "photo.fill"
-        case .network: "network"
-        case .calendar: "calendar"
-        case .petal: "waveform"
-        case .cleanShot: "camera.fill"
+    /// The icon of its best-known command.
+    public var iconURL: URL {
+        let command: Command = switch self {
+        case .screenshots: .captureArea
+        case .system: .toggleDarkMode
+        case .text: .emoji
+        case .processes: .killProcess
+        case .colors: .pickColor
+        case .images: .imagePNG
+        case .network: .ipLocation
+        case .calendar: .schedule
+        case .petal: .petalPaste
+        case .cleanShot: .cleanShotArea
         }
+        return command.iconURL
     }
 
     /// The app that does the work. The group is offered only where that app is installed.
@@ -62,8 +64,6 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
     var source: (name: String, iconURL: URL)? {
         switch self {
         case .screenshots: ("Screenshot", URL(filePath: "/System/Applications/Utilities/Screenshot.app"))
-        case .calendar: ("Calendar", URL(filePath: "/System/Applications/Calendar.app"))
-        case .petal: ("Petal", PetalHistory.app)
         case .cleanShot: ("CleanShot X", URL(filePath: "/Applications/CleanShot X.app"))
         default: nil
         }

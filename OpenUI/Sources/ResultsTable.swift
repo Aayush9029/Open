@@ -199,7 +199,7 @@ struct ResultsTable: NSViewRepresentable {
                     }
                     visibleRows.removeAll(keepingCapacity: true)
                 }
-                document.setAccessibilityLabel(newScope.columns > 1 ? "Emoji" : "Apps")
+                document.setAccessibilityLabel(newScope.columns > 1 ? newScope.title : "Apps")
             }
 
             updateDocumentSize(width: width)
@@ -723,11 +723,7 @@ private final class EmojiCell: NSView {
         if item?.id != newItem?.id {
             item = newItem
             if let newItem {
-                if let text = newItem.snippet?.text {
-                    icon.contents = IconCache.shared.emoji(text, points: Self.iconSize)
-                } else {
-                    icon.contents = IconCache.shared.icon(for: newItem.iconURL, points: Self.iconSize)
-                }
+                drawIcon()
                 if isHidden { isHidden = false }
                 toolTip = newItem.name
             } else {
@@ -740,6 +736,21 @@ private final class EmojiCell: NSView {
             isSelected = newSelected
             layer?.backgroundColor = newSelected ? selected : normal
         }
+    }
+
+    private func drawIcon() {
+        guard let snippet = item?.snippet else { return }
+        if snippet.kind == .symbol {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            icon.contents = IconCache.shared.glyph(snippet.text, points: Self.iconSize, isDark: isDark)
+        } else {
+            icon.contents = IconCache.shared.emoji(snippet.text, points: Self.iconSize)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if item?.snippet?.kind == .symbol { drawIcon() }
     }
 
     override func accessibilityLabel() -> String? { item?.name }
@@ -906,7 +917,7 @@ private final class ResultRowView: NSView {
         var needsRender = selectionChanged
 
         if !sameApp {
-            let img = IconCache.shared.icon(for: newApp.iconURL, points: Int(PanelMetrics.iconSize))
+            let img = newApp.hasIcon ? IconCache.shared.icon(for: newApp.iconURL, points: Int(PanelMetrics.iconSize)) : nil
             if (icon.contents as AnyObject?) !== (img as AnyObject?) { icon.contents = img }
         }
 
@@ -1077,7 +1088,7 @@ private final class ResultRowView: NSView {
             trailing = cf.minX - 4
         }
 
-        let x = PanelMetrics.text
+        let x = app?.hasIcon == false ? PanelMetrics.content : PanelMetrics.text
         if let nameLine {
             let size = nameLine.fittingSize(padding: .zero)
             let nf = NSRect(x: x, y: row.midY - size.height / 2, width: min(size.width, max(0, trailing - 8 - x)), height: size.height)

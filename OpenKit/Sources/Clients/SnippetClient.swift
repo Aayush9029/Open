@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Dependencies
 import DependenciesMacros
 
@@ -124,50 +125,254 @@ private final class ClipboardRecorder {
 /// Reads the emoji names and search words that macOS ships for its own picker.
 enum EmojiIndexer {
     private static let root = "/System/Library/PrivateFrameworks/CoreEmoji.framework"
-    private static let cached: [AppEntry] = load()
+    /// Single contiguous UTF-8 blob (`emoji\0name\0keywords\n` per entry) so repeat opens skip plist parsing
+    /// without pinning thousands of small heap allocations in malloc pages.
+    private static let packed: [UInt8] = loadPacked()
 
-    static func scan() -> [AppEntry] { cached }
-
-    private static func load() -> [AppEntry] {
-        let resources = URL(filePath: "\(root)/Resources")
-        guard let names = plist(resources.appending(path: "en.lproj/AppleName.strings")) as? [String: String] else { return [] }
-        let words = plist(resources.appending(path: "SearchModel-en/document_index.plist")) as? [String: [String: Any]] ?? [:]
-        let number = numbering()
-        return names
-            .map { (emoji: $0.key, name: $0.value, number: number($0.key) ?? .max) }
-            .sorted { ($0.number, $0.name, $0.emoji) < ($1.number, $1.name, $1.emoji) }
-            .compactMap { item in
-                guard let path = item.emoji.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
-                      let url = URL(string: "emoji:\(path)") else { return nil }
-                return AppEntry(
-                    id: .init(rawValue: "emoji:\(item.emoji)"), name: item.name.prefix(1).uppercased() + item.name.dropFirst(),
-                    bundleID: nil, url: url, version: nil,
-                    snippet: .init(
-                        kind: .emoji, text: item.emoji,
-                        keywords: words[String(item.number)]?.keys.sorted().joined(separator: " ") ?? ""
-                    )
-                )
+    static func scan() -> [AppEntry] {
+        var entries: [AppEntry] = []
+        entries.reserveCapacity(2000)
+        packed.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            let total = buf.count
+            var i = 0
+            while i < total {
+                var eEnd = i
+                while eEnd < total, base[eEnd] != 0 { eEnd += 1 }
+                let emoji = String(decoding: UnsafeBufferPointer(start: base.advanced(by: i), count: eEnd - i), as: UTF8.self)
+                let nStart = eEnd + 1
+                var nEnd = nStart
+                while nEnd < total, base[nEnd] != 0 { nEnd += 1 }
+                let name = String(decoding: UnsafeBufferPointer(start: base.advanced(by: nStart), count: nEnd - nStart), as: UTF8.self)
+                let kStart = nEnd + 1
+                var kEnd = kStart
+                while kEnd < total, base[kEnd] != 0x0A { kEnd += 1 }
+                let keywords = kEnd > kStart
+                    ? String(decoding: UnsafeBufferPointer(start: base.advanced(by: kStart), count: kEnd - kStart), as: UTF8.self)
+                    : ""
+                i = kEnd + 1
+                guard let url = Self.emojiURL(emoji) else { continue }
+                entries.append(AppEntry(
+                    id: .init(rawValue: "emoji:\(emoji)"),
+                    name: name,
+                    bundleID: nil,
+                    url: url,
+                    version: nil,
+                    snippet: .init(kind: .emoji, text: emoji, keywords: keywords)
+                ))
             }
+        }
+        return entries
+    }
+
+    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+
+    private static func emojiURL(_ emoji: String) -> URL? {
+        var bytes: [UInt8] = Array("emoji:".utf8)
+        bytes.reserveCapacity(6 + emoji.utf8.count * 3)
+        for b in emoji.utf8 {
+            if (b &- 0x30) < 10 || (b &- 0x41) < 26 || (b &- 0x61) < 26 {
+                bytes.append(b)
+            } else {
+                bytes.append(0x25)
+                bytes.append(hexDigits[Int(b >> 4)])
+                bytes.append(hexDigits[Int(b & 0x0F)])
+            }
+        }
+        return URL(string: String(decoding: bytes, as: UTF8.self))
+    }
+
+    private static func loadPacked() -> [UInt8] {
+        let blob: [UInt8] = autoreleasepool {
+            let resources = URL(filePath: "\(root)/Resources")
+            guard let names = readStringMap(resources.appending(path: "en.lproj/AppleName.strings")) else { return [] }
+            let words = readKeywordMap(resources.appending(path: "SearchModel-en/document_index.plist"))
+            let number = numbering()
+            let sorted = names
+                .map { (emoji: $0.key, name: $0.value, number: number($0.key) ?? .max) }
+                .sorted { ($0.number, $0.name, $0.emoji) < ($1.number, $1.name, $1.emoji) }
+            var out: [UInt8] = []
+            out.reserveCapacity(160_000)
+            for item in sorted {
+                let titled = item.name.prefix(1).uppercased() + item.name.dropFirst()
+                let kw = words[item.number] ?? ""
+                out.append(contentsOf: item.emoji.utf8)
+                out.append(0)
+                out.append(contentsOf: titled.utf8)
+                out.append(0)
+                out.append(contentsOf: kw.utf8)
+                out.append(0x0A)
+            }
+            return out
+        }
+        malloc_zone_pressure_relief(nil, 0)
+        return blob
     }
 
     /// The number of an emoji in Apple's tables, which is also its place in the system picker.
     /// Without the private functions, emoji are still found by name.
     private static func numbering() -> (String) -> Int? {
-        typealias MakeLocale = @convention(c) (CFString) -> Unmanaged<CFTypeRef>?
         typealias MakeToken = @convention(c) (CFString, CFTypeRef?) -> Unmanaged<CFTypeRef>?
         typealias Index = @convention(c) (CFTypeRef) -> UInt32
         guard let library = dlopen("\(root)/CoreEmoji", RTLD_LAZY),
-              let makeLocale = dlsym(library, "CEMCreateEmojiLocaleData"),
               let makeToken = dlsym(library, "CEMEmojiTokenCreateWithString"),
               let index = dlsym(library, "CEMEmojiTokenGetIndex") else { return { _ in nil } }
-        let locale = unsafeBitCast(makeLocale, to: MakeLocale.self)("en_US" as CFString)?.takeRetainedValue()
         let token = unsafeBitCast(makeToken, to: MakeToken.self)
         let number = unsafeBitCast(index, to: Index.self)
-        return { emoji in (token(emoji as CFString, locale)?.takeRetainedValue()).map { Int(number($0)) } }
+        return { emoji in (token(emoji as CFString, nil)?.takeRetainedValue()).map { Int(number($0)) } }
     }
 
-    private static func plist(_ url: URL) -> Any? {
+    private static func readStringMap(_ url: URL) -> [String: String]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? PropertyListSerialization.propertyList(from: data, format: nil)
+        if let fast = BinaryPlist(data: data)?.readStringDict() { return fast }
+        return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: String]
+    }
+
+    private static func readKeywordMap(_ url: URL) -> [Int: String] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        if let fast = BinaryPlist(data: data)?.readNestedKeySets() { return fast }
+        let raw = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: [String: Any]] ?? [:]
+        var out: [Int: String] = [:]
+        out.reserveCapacity(raw.count)
+        for (k, v) in raw {
+            if let num = Int(k) { out[num] = v.keys.sorted().joined(separator: " ") }
+        }
+        return out
+    }
+}
+
+/// Minimal bplist00 reader that extracts only the string keys needed by `EmojiIndexer` without
+/// materializing tens of thousands of nested Foundation dictionaries and numbers.
+private struct BinaryPlist {
+    let data: Data
+    let offsetSize: Int
+    let refSize: Int
+    let objectCount: Int
+    let topObject: Int
+    let offsetTable: Int
+
+    init?(data: Data) {
+        guard data.count >= 40,
+              data[0] == 0x62, data[1] == 0x70, data[2] == 0x6C, data[3] == 0x69,
+              data[4] == 0x73, data[5] == 0x74, data[6] == 0x30, data[7] == 0x30 else { return nil }
+        let n = data.count
+        let offsetSize = Int(data[n - 26])
+        let refSize = Int(data[n - 25])
+        guard offsetSize > 0, offsetSize <= 8, refSize > 0, refSize <= 8 else { return nil }
+        let objectCount = Int(Self.uint64(data, at: n - 24))
+        let topObject = Int(Self.uint64(data, at: n - 16))
+        let offsetTable = Int(Self.uint64(data, at: n - 8))
+        guard objectCount > 0, topObject < objectCount,
+              offsetTable >= 8, offsetTable + objectCount * offsetSize <= n - 32 else { return nil }
+        self.data = data
+        self.offsetSize = offsetSize
+        self.refSize = refSize
+        self.objectCount = objectCount
+        self.topObject = topObject
+        self.offsetTable = offsetTable
+    }
+
+    func readStringDict() -> [String: String]? {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let total = raw.count
+            guard let (count, keysPos) = dictHeader(base: base, total: total, ref: topObject) else { return nil }
+            let valsPos = keysPos + count * refSize
+            guard valsPos + count * refSize <= total else { return nil }
+            var out: [String: String] = [:]
+            out.reserveCapacity(count)
+            for i in 0..<count {
+                let kRef = readInt(base: base, at: keysPos + i * refSize, size: refSize)
+                let vRef = readInt(base: base, at: valsPos + i * refSize, size: refSize)
+                if let k = readString(base: base, total: total, ref: kRef),
+                   let v = readString(base: base, total: total, ref: vRef) {
+                    out[k] = v
+                }
+            }
+            return out
+        }
+    }
+
+    func readNestedKeySets() -> [Int: String]? {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let total = raw.count
+            guard let (count, keysPos) = dictHeader(base: base, total: total, ref: topObject) else { return nil }
+            let valsPos = keysPos + count * refSize
+            guard valsPos + count * refSize <= total else { return nil }
+            var out: [Int: String] = [:]
+            out.reserveCapacity(count)
+            var keys: [String] = []
+            for i in 0..<count {
+                let kRef = readInt(base: base, at: keysPos + i * refSize, size: refSize)
+                let vRef = readInt(base: base, at: valsPos + i * refSize, size: refSize)
+                guard let kStr = readString(base: base, total: total, ref: kRef),
+                      let num = Int(kStr),
+                      let (subCount, subKeysPos) = dictHeader(base: base, total: total, ref: vRef),
+                      subKeysPos + subCount * refSize <= total else { continue }
+                keys.removeAll(keepingCapacity: true)
+                for j in 0..<subCount {
+                    let subRef = readInt(base: base, at: subKeysPos + j * refSize, size: refSize)
+                    if let s = readString(base: base, total: total, ref: subRef) { keys.append(s) }
+                }
+                keys.sort()
+                out[num] = keys.joined(separator: " ")
+            }
+            return out
+        }
+    }
+
+    private func objectOffset(base: UnsafePointer<UInt8>, ref: Int) -> Int {
+        readInt(base: base, at: offsetTable + ref * offsetSize, size: offsetSize)
+    }
+
+    private func dictHeader(base: UnsafePointer<UInt8>, total: Int, ref: Int) -> (count: Int, nextPos: Int)? {
+        guard ref >= 0, ref < objectCount else { return nil }
+        let off = objectOffset(base: base, ref: ref)
+        guard off < total, (base[off] & 0xF0) == 0xD0 else { return nil }
+        return readCount(base: base, total: total, at: off)
+    }
+
+    private func readString(base: UnsafePointer<UInt8>, total: Int, ref: Int) -> String? {
+        guard ref >= 0, ref < objectCount else { return nil }
+        let off = objectOffset(base: base, ref: ref)
+        guard off < total else { return nil }
+        let kind = base[off] & 0xF0
+        guard kind == 0x50 || kind == 0x60,
+              let (count, start) = readCount(base: base, total: total, at: off) else { return nil }
+        if kind == 0x50 {
+            guard start + count <= total else { return nil }
+            return String(decoding: UnsafeBufferPointer(start: base.advanced(by: start), count: count), as: UTF8.self)
+        }
+        let byteCount = count * 2
+        guard start + byteCount <= total else { return nil }
+        var units: [UInt16] = []
+        units.reserveCapacity(count)
+        for i in 0..<count {
+            let p = start + i * 2
+            units.append((UInt16(base[p]) << 8) | UInt16(base[p + 1]))
+        }
+        return String(decoding: units, as: UTF16.self)
+    }
+
+    private func readCount(base: UnsafePointer<UInt8>, total: Int, at off: Int) -> (count: Int, nextPos: Int)? {
+        let low = Int(base[off] & 0x0F)
+        if low < 0x0F { return (low, off + 1) }
+        guard off + 1 < total, (base[off + 1] & 0xF0) == 0x10 else { return nil }
+        let lenBytes = 1 << Int(base[off + 1] & 0x0F)
+        guard off + 2 + lenBytes <= total else { return nil }
+        return (readInt(base: base, at: off + 2, size: lenBytes), off + 2 + lenBytes)
+    }
+
+    private func readInt(base: UnsafePointer<UInt8>, at pos: Int, size: Int) -> Int {
+        var value = 0
+        for i in 0..<size { value = (value << 8) | Int(base[pos + i]) }
+        return value
+    }
+
+    private static func uint64(_ data: Data, at pos: Int) -> UInt64 {
+        var value: UInt64 = 0
+        for i in 0..<8 { value = (value << 8) | UInt64(data[pos + i]) }
+        return value
     }
 }

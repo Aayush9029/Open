@@ -1,3 +1,4 @@
+import Darwin
 import Dependencies
 import Foundation
 import IdentifiedCollections
@@ -327,12 +328,20 @@ public final class LauncherModel {
         windowClient.hide()
     }
 
+    public static let panelDidCloseNotification = Notification.Name("OpenKit.LauncherModel.panelDidClose")
+
     /// Resets while the panel is hidden so the next hot key press shows an already laid out list.
     public func panelDidClose() {
         menuScan?.cancel()
         menuItems = []
         resetSearch()
-        Task { await reindex() }
+        NotificationCenter.default.post(name: Self.panelDidCloseNotification, object: self)
+        malloc_zone_pressure_relief(nil, 0)
+        Task {
+            await reindex()
+            try? await Task.sleep(for: .milliseconds(150))
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     public func open(_ newScope: Scope) {

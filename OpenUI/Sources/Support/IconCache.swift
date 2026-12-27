@@ -17,11 +17,24 @@ public final class IconCache {
     private static var emojiAttributes: [Int: CFDictionary] = [:]
 
     private var cache: [Key: CGImage] = [:]
+    private var persistentKeys: Set<Key> = []
     private let emojiCache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 100
+        cache.countLimit = 160
         return cache
     }()
+
+    private init() {
+        NotificationCenter.default.addObserver(
+            forName: LauncherModel.panelDidCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.clearTransientCaches()
+            }
+        }
+    }
 
     /// Rendered at exactly 2x so drawing at `points` copies pixels instead of resampling.
     func icon(for url: URL, points: Int) -> CGImage? {
@@ -48,11 +61,21 @@ public final class IconCache {
         emojiCache.removeAllObjects()
     }
 
+    public func clearTransientCaches() {
+        emojiCache.removeAllObjects()
+        if !persistentKeys.isEmpty {
+            cache = cache.filter { persistentKeys.contains($0.key) }
+        }
+        malloc_zone_pressure_relief(nil, 0)
+    }
+
     /// Fills the cache one icon at a time, yielding between icons so input stays responsive.
     public func prewarm(_ apps: [AppEntry]) async {
         for app in apps {
             guard !Task.isCancelled else { return }
-            _ = icon(for: app.iconURL, points: 22)
+            let url = app.iconURL
+            persistentKeys.insert(Key(url: url, points: 22))
+            _ = icon(for: url, points: 22)
             await Task.yield()
         }
         // Decoding full-size icons leaves megabytes of freed heap pages that count as our memory.

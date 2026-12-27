@@ -30,7 +30,8 @@ public final class LauncherModel {
     }
     public var selection: AppEntry? {
         didSet {
-            if hasSelection != (selection != nil) { hasSelection = selection != nil }
+            let action = selection?.primaryAction
+            if primaryAction != action { primaryAction = action }
             if pendingConfirmation != nil, pendingConfirmation != selection?.id { pendingConfirmation = nil }
         }
     }
@@ -38,8 +39,9 @@ public final class LauncherModel {
     /// The entry that acts only when it is submitted a second time.
     public private(set) var pendingConfirmation: AppEntry.ID?
 
-    /// Changes only when a selection appears or disappears, for views that don't care which app it is.
-    public private(set) var hasSelection = false
+    /// What Return does now. Changes much less often than the selection, for views that don't care which app it is.
+    public private(set) var primaryAction: PrimaryAction?
+    public private(set) var processSort = ProcessSort.cpu
     public var isReindexing = false
     public private(set) var settingsIndex: [AppEntry] = []
     public private(set) var commands: [AppEntry] = []
@@ -204,7 +206,7 @@ public final class LauncherModel {
             try? await Task.sleep(for: .milliseconds(400))
             let items = await scopeClient.processes()
             guard scope == .processes else { return }
-            scopeItems = items
+            scopeItems = processSort.sorted(items)
             if !items.contains(where: { $0.id == selection?.id }) { searchChanged() }
         }
     }
@@ -300,10 +302,21 @@ public final class LauncherModel {
                 items = await calendarClient.upcoming().map(Self.entry)
             }
             guard scope == newScope, !isScopeLoaded, lookupHost == nil else { return }
-            scopeItems = items
+            scopeItems = newScope == .processes ? processSort.sorted(items) : items
             isScopeLoaded = true
             searchChanged()
         }
+    }
+
+    public func sortProcesses(by sort: ProcessSort) {
+        guard scope == .processes, sort != processSort else { return }
+        processSort = sort
+        scopeItems = sort.sorted(scopeItems)
+        searchChanged()
+    }
+
+    public func toggleProcessSort() {
+        sortProcesses(by: processSort == .cpu ? .memory : .cpu)
     }
 
     /// Returns to the full search. Reports `false` when it was already open.
@@ -344,7 +357,7 @@ public final class LauncherModel {
             action: .open(event.url),
             iconURL: URL(string: hasCall ? "symbol:video.fill" : "symbol:calendar")!,
             detail: [time, event.place].compactMap(\.self).joined(separator: " · "),
-            sourceName: hasCall ? "Join" : nil,
+            sourceName: hasCall ? ScopeItem.joinTitle : nil,
             sourceURL: hasCall ? URL(string: "symbol:arrow.up.right") : nil
         ))
     }

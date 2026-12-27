@@ -58,7 +58,7 @@ public enum CommandGroup: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// Shown with the commands of the group. `nil` for those of the system.
+    /// Shown with the commands of the group. `nil` for those that no app provides.
     var source: (name: String, iconURL: URL)? {
         switch self {
         case .screenshots: ("Screenshot", URL(filePath: "/System/Applications/Utilities/Screenshot.app"))

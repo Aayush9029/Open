@@ -5,7 +5,7 @@ struct ActionBarButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .frame(height: PanelMetrics.buttonHeight)
             .contentShape(.capsule)
             .glassEffect(.regular.interactive(), in: .capsule)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)

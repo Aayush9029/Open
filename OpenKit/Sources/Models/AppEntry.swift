@@ -46,10 +46,13 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         public let sourceURL: URL?
         /// Row of a clipboard entry whose `text` can be shortened.
         public let storedID: Int64?
+        /// Shown at the end of the row, such as the time of a transcription.
+        public let note: String?
 
         public init(
             kind: Kind, text: String, keywords: String = "",
-            sourceName: String? = nil, sourceURL: URL? = nil, storedID: Int64? = nil
+            sourceName: String? = nil, sourceURL: URL? = nil, storedID: Int64? = nil,
+            note: String? = nil
         ) {
             self.kind = kind
             self.text = text
@@ -57,6 +60,7 @@ public struct AppEntry: SearchItem, Codable, Hashable {
             self.sourceName = sourceName
             self.sourceURL = sourceURL
             self.storedID = storedID
+            self.note = note
         }
     }
 
@@ -93,7 +97,6 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     public static let menuIconURL = URL(string: "symbol:filemenu.and.selection")!
     static let clipURL = URL(string: "clip:")!
     private static let clipIconURL = URL(string: "symbol:text.alignleft")!
-    private static let systemIconURL = URL(string: "symbol:gearshape.fill")!
     private static let systemSettingsURL = URL(filePath: "/System/Applications/System Settings.app")
 
     /// Secondary text after the name: the settings page, or the menu path and its shortcut.
@@ -105,10 +108,18 @@ public struct AppEntry: SearchItem, Codable, Hashable {
         return setting.flatMap { $0.isPane ? nil : $0.pane }
     }
 
-    /// Where the entry lives, shown at the end of its row. `nil` for apps themselves.
+    /// `detail` for display. The path stays out of `detail`, because that text is searched and
+    /// every path has parts such as "Contents/MacOS".
+    public var subtitle: String? {
+        guard let process = item?.process else { return detail }
+        return [detail, (process.path as NSString).abbreviatingWithTildeInPath].compactMap(\.self).joined(separator: " · ")
+    }
+
+    /// Where the entry lives, shown as an icon at the end of its row. `nil` for apps themselves
+    /// and for commands of the system.
     public var source: (name: String, iconURL: URL)? {
         if let menuItem { return (menuItem.appName, url) }
-        if let command { return command.group.source ?? ("System", Self.systemIconURL) }
+        if let command { return command.group.source }
         if let item {
             guard let name = item.sourceName, let url = item.sourceURL else { return nil }
             return (name, url)

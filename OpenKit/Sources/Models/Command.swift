@@ -153,14 +153,14 @@ public enum Scope: Sendable {
     case root, emoji, clipboard, processes, network, schedule, transcripts
 
     /// Emoji show as a grid of squares, everything else as a list.
-    public var columns: Int { self == .emoji ? 10 : 1 }
+    public var columns: Int { self == .emoji ? 12 : 1 }
 
     public var title: String {
         switch self {
         case .root: "All Apps"
         case .emoji: "Emoji & Symbols"
         case .clipboard: "Clipboard History"
-        case .processes: "Processes by CPU"
+        case .processes: "Processes"
         case .network: "IP Location"
         case .schedule: "Today and Tomorrow"
         case .transcripts: "Transcriptions"

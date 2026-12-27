@@ -16,6 +16,10 @@ struct CommandToolTests {
         expectNoDifference(entries.map(\.name), ["My App", "quiet"])
         #expect(entries.first?.iconURL.path == "/Applications/My App.app")
         #expect(entries.first?.item?.action == .quit(pid: 202))
+        expectNoDifference(
+            entries.first?.item?.process,
+            ProcessUsage(path: "/Applications/My App.app/Contents/MacOS/My App", cpu: 88, kilobytes: 10240)
+        )
     }
 
     @Test func petalHistoryPrefersSmartTextAndStaysInItsFolder() throws {

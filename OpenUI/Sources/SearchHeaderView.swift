@@ -7,19 +7,19 @@ struct SearchHeaderView: View {
     let onSubmit: () -> Void
     let onMove: (Int) -> Bool
     let onDelete: () -> Bool
-    let onOpenSettings: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: PanelMetrics.padding) {
             if model.scope == .root {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20))
+                    .frame(width: PanelMetrics.iconSize)
                     .foregroundStyle(.secondary)
             } else {
                 Button { model.leaveScope() } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 18, weight: .medium))
-                        .frame(width: 24)
+                        .frame(width: PanelMetrics.iconSize, height: 29, alignment: .leading)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -28,14 +28,8 @@ struct SearchHeaderView: View {
             }
             SearchField(model: model, onSubmit: onSubmit, onMove: onMove, onDelete: onDelete)
                 .focused(isFocused)
-            Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 16))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, PanelMetrics.content)
         .padding(.vertical, 18)
     }
 }
@@ -43,7 +37,7 @@ struct SearchHeaderView: View {
 #if DEBUG
 #Preview("Search header") {
     @Previewable @FocusState var focused: Bool
-    SearchHeaderView(model: .preview(searchText: "saf"), isFocused: $focused, onSubmit: {}, onMove: { _ in true }, onDelete: { false }, onOpenSettings: {})
+    SearchHeaderView(model: .preview(searchText: "saf"), isFocused: $focused, onSubmit: {}, onMove: { _ in true }, onDelete: { false })
         .frame(width: 760)
         .background(.black)
 }

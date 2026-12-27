@@ -14,13 +14,20 @@ public struct ScopeItem: Codable, Hashable, Sendable {
     public let detail: String?
     public let sourceName: String?
     public let sourceURL: URL?
+    public let process: ProcessUsage?
 
-    public init(action: Action, iconURL: URL, detail: String? = nil, sourceName: String? = nil, sourceURL: URL? = nil) {
+    static let joinTitle = "Join"
+
+    public init(
+        action: Action, iconURL: URL, detail: String? = nil, sourceName: String? = nil, sourceURL: URL? = nil,
+        process: ProcessUsage? = nil
+    ) {
         self.action = action
         self.iconURL = iconURL
         self.detail = detail
         self.sourceName = sourceName
         self.sourceURL = sourceURL
+        self.process = process
     }
 }
 

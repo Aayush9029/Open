@@ -296,6 +296,42 @@ struct LauncherModelTests {
         }
     }
 
+    @Test func processesSortByMemoryAndPathsAreNotSearched() async {
+        let processes = ProcessList.parse("""
+          101  9.0  2048 /Applications/Busy.app/Contents/MacOS/Busy
+          202  1.0 10240 /usr/libexec/large
+        """)
+        await withDependencies { $0.scopeClient.processes = { processes } } operation: {
+            let model = model([])
+            model.toggleProcessSort()
+            #expect(model.processSort == .cpu)
+            model.open(.processes)
+            while !model.isScopeLoaded { await Task.yield() }
+            expectNoDifference(model.filteredApps.map(\.name), ["Busy", "large"])
+            model.toggleProcessSort()
+            expectNoDifference(model.filteredApps.map(\.name), ["large", "Busy"])
+            #expect(model.selection?.name == "large")
+            model.searchText = "macos"
+            expectNoDifference(model.filteredApps, [])
+            model.searchText = "101"
+            expectNoDifference(model.filteredApps.map(\.name), ["Busy"])
+        }
+    }
+
+    @Test func primaryActionFollowsTheSelection() {
+        let model = model([app("Xcode")])
+        let copy = AppEntry.item(id: "fact", name: "1.1.1.1", ScopeItem(action: .copy("1.1.1.1"), iconURL: URL(filePath: "/")))
+        #expect(model.primaryAction == nil)
+        for (entry, action) in [
+            (app("Xcode"), .openApp), (Command.emoji.entry(), .open), (Command.sleep.entry(), .run), (copy, .copy),
+        ] as [(AppEntry, PrimaryAction)] {
+            model.selection = entry
+            #expect(model.primaryAction == action)
+        }
+        model.selection = nil
+        #expect(model.primaryAction == nil)
+    }
+
     @Test func clipboardScopeKeepsCopyOrderAndLeavesNoStats() async {
         let inserted = LockIsolated<[String]>([])
         func clip(_ text: String) -> AppEntry {

@@ -27,20 +27,19 @@ public struct PanelContentView: View {
                     isFocused: $searchFocused,
                     onSubmit: { model.submitSelected() },
                     onMove: { handleArrow($0) == .handled },
-                    onDelete: { handleAliasDelete() == .handled },
-                    onOpenSettings: onOpenSettings
+                    onDelete: { handleAliasDelete() == .handled }
                 )
                 Divider().opacity(0.5)
+                NextEventRow(model: model)
                 ResultsTable(model: model, showsShortcutHints: showCommandDigitHints)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider().opacity(0.5)
+                Color.clear.frame(height: PanelMetrics.footerHeight)
             }
             actionBar
-            NextEventButton(model: model)
-                .frame(maxWidth: .infinity, alignment: .bottomLeading)
-                .padding(16)
             hiddenShortcuts
         }
-        .frame(width: 760, height: 480)
+        .frame(width: PanelMetrics.size.width, height: PanelMetrics.size.height)
         .onAppear { searchFocused = true }
         .background {
             if surface != .collapsed {
@@ -110,14 +109,14 @@ public struct PanelContentView: View {
 
     private var actionBar: some View {
         GlassEffectContainer(spacing: 4) {
-            HStack(alignment: .bottom, spacing: 8) {
+            HStack(alignment: .bottom, spacing: PanelMetrics.edge) {
                 OpenSelectedButton(model: model)
 
                 actionsGlass
             }
             .font(.callout)
         }
-        .padding(16)
+        .padding(PanelMetrics.edge)
     }
 
     /// One persistent glass surface: the Actions capsule grows into the actions panel and the
@@ -132,7 +131,7 @@ public struct PanelContentView: View {
                         KeyChord("⌘", "K")
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    .frame(height: PanelMetrics.buttonHeight)
                     .contentShape(.capsule)
                 }
                 .buttonStyle(.plain)
@@ -148,19 +147,6 @@ public struct PanelContentView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
     }
 
-    private func openTitle(for app: AppEntry) -> LocalizedStringKey {
-        if app.command?.scope != nil { return "Open" }
-        if app.menuItem != nil || app.command != nil { return "Run Command" }
-        if app.snippet != nil { return "Paste" }
-        switch app.item?.action {
-        case .quit, .forceQuit: return "Quit Process"
-        case .copy: return "Copy"
-        case .open: return "Open"
-        case nil: break
-        }
-        return app.setting == nil ? "Open Application" : "Open in System Settings"
-    }
-
     @ViewBuilder private var actionsPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let app = model.selection {
@@ -171,11 +157,19 @@ public struct PanelContentView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 4)
 
-                ActionRow(openTitle(for: app), systemImage: "arrow.up.forward.app", action: {
+                ActionRow(app.primaryAction.menuTitle, systemImage: "arrow.up.forward.app", action: {
                     setSurface(.collapsed)
                     model.submit(app)
                 }) {
                     KeyCap(symbol: "return")
+                }
+                if model.scope == .processes {
+                    ActionRow(model.processSort == .cpu ? "Sort by Memory" : "Sort by CPU", systemImage: "arrow.up.arrow.down", action: {
+                        setSurface(.collapsed)
+                        model.toggleProcessSort()
+                    }) {
+                        KeyChord("⌘", "S")
+                    }
                 }
                 if app.isApp {
                     ActionRow("Reveal in Finder", systemImage: "folder", action: {
@@ -414,6 +408,8 @@ public struct PanelContentView: View {
             }
             Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }
                 .keyboardShortcut("r", modifiers: .command)
+            Button("Sort Processes") { model.toggleProcessSort() }
+                .keyboardShortcut("s", modifiers: .command)
             Button("Open Next Event") { model.openNextEvent() }
                 .keyboardShortcut("j", modifiers: .command)
             Button("Hide from Search") {
@@ -451,38 +447,49 @@ private struct OpenSelectedButton: View {
     var body: some View {
         Button { model.submitSelected() } label: {
             HStack(spacing: 6) {
-                Text("Open")
+                Text((model.primaryAction ?? .open).title)
+                    .frame(minWidth: 34)
                 KeyCap(symbol: "return")
             }
         }
         .buttonStyle(.actionBar)
-        .disabled(!model.hasSelection)
+        .disabled(model.primaryAction == nil)
     }
 }
 
 /// The event that is about to start, with its call or the time it takes to get there.
-private struct NextEventButton: View {
+private struct NextEventRow: View {
     let model: LauncherModel
 
     var body: some View {
         if let event = model.nextEvent, model.scope == .root {
             Button { model.openNextEvent() } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: PanelMetrics.padding) {
                     Image(systemName: symbol(for: event))
                         .foregroundStyle(.tint)
+                        .frame(width: PanelMetrics.iconSize)
                     Text(event.title)
                         .fontWeight(.medium)
                     Text([event.countdown(at: .now), event.travelSummary(at: .now)].compactMap(\.self).joined(separator: " · "))
                         .foregroundStyle(.secondary)
                         .layoutPriority(1)
-                    if event.meetingURL != nil { Text("Join") }
+                    Spacer(minLength: 0)
+                    if event.meetingURL != nil {
+                        Text("Join")
+                            .fontWeight(.medium)
+                    }
                     KeyChord("⌘", "J")
                 }
+                .font(.callout)
                 .lineLimit(1)
+                .padding(.horizontal, PanelMetrics.padding)
+                .frame(height: PanelMetrics.eventHeight - PanelMetrics.eventMargin * 2)
+                .background(.primary.opacity(0.06), in: .rect(cornerRadius: PanelMetrics.highlightRadius))
+                .contentShape(.rect(cornerRadius: PanelMetrics.highlightRadius))
             }
-            .buttonStyle(.actionBar)
-            .font(.callout)
-            .frame(maxWidth: 480, alignment: .leading)
+            .buttonStyle(.plain)
+            .padding(.horizontal, PanelMetrics.edge)
+            .padding(.vertical, PanelMetrics.eventMargin)
         }
     }
 

@@ -8,25 +8,21 @@ enum ProcessList {
     }
 
     static func parse(_ output: String) -> [AppEntry] {
-        output.split(separator: "\n").compactMap { line -> (cpu: Double, memory: Int, entry: AppEntry)? in
+        ProcessSort.cpu.sorted(output.split(separator: "\n").compactMap { line -> AppEntry? in
             let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
             guard fields.count == 4, let pid = Int32(fields[0]), let cpu = Double(fields[1]), let kilobytes = Int(fields[2]),
                   pid != getpid() else { return nil }
             let path = fields[3].trimmingCharacters(in: .whitespaces)
             guard !path.hasPrefix("(") else { return nil }
             let name = URL(filePath: path).lastPathComponent
-            let memory = Int64(kilobytes * 1024).formatted(.byteCount(style: .memory))
             let app = path.range(of: ".app/").map { URL(filePath: String(path[..<$0.lowerBound]) + ".app") }
-            return (cpu, kilobytes, .item(id: "process:\(pid)", name: name, ScopeItem(
+            return .item(id: "process:\(pid)", name: name, ScopeItem(
                 action: .quit(pid: pid),
                 iconURL: app ?? URL(string: "symbol:terminal.fill")!,
                 detail: "PID \(pid)",
-                sourceName: "\(cpu.formatted(.number.precision(.fractionLength(1))))%  \(memory)",
-                sourceURL: URL(string: "symbol:cpu.fill")!
-            )))
-        }
-        .sorted { ($0.cpu, $0.memory) > ($1.cpu, $1.memory) }
-        .map(\.entry)
+                process: ProcessUsage(path: path, cpu: cpu, kilobytes: kilobytes)
+            ))
+        })
     }
 
     /// The system reuses process numbers, so this first makes sure that the name still fits.

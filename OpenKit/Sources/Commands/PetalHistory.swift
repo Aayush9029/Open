@@ -58,7 +58,8 @@ struct PetalHistory {
                 url: Self.app, version: nil,
                 snippet: .init(
                     kind: .clipboard, text: item.text,
-                    sourceName: item.date.formatted(.relative(presentation: .named)), sourceURL: Self.app
+                    sourceName: "Petal", sourceURL: Self.app,
+                    note: item.date.formatted(.relative(presentation: .named))
                 )
             )
         }

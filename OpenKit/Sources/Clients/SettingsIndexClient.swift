@@ -14,7 +14,7 @@ extension SettingsIndexClient: DependencyKey {
 }
 
 extension SettingsIndexClient: TestDependencyKey {
-    public static var testValue: Self { Self(scan: { [] }) }
+    public static var testValue: Self { Self() }
 }
 
 public extension DependencyValues {

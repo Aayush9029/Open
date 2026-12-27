@@ -21,8 +21,8 @@ prepareDependencies {
     $0.defaultFileStorage = .inMemory
     $0.defaultAppStorage = UserDefaults(suiteName: "art.aayush.OpenBench.\(getpid())")!
     $0.date = .constant(fixedNow)
-    $0.windowClient = .testValue
-    $0.menuItemClient = .testValue
+    $0.windowClient = .noop
+    $0.menuItemClient = .noop
     $0.menuItemClient.scan = { sampleMenuItems }
     $0.loginItemClient = .testValue
     $0.loginItemClient.isEnabled = { false }

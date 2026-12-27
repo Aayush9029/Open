@@ -53,8 +53,6 @@ let project = Project(
                 .external(name: "DependenciesMacros"),
                 .external(name: "Sharing"),
                 .external(name: "IdentifiedCollections"),
-                .external(name: "CasePaths"),
-                .external(name: "SwiftNavigation"),
                 .external(name: "Tagged"),
                 .external(name: "IssueReporting"),
                 .external(name: "KeyboardShortcuts"),
@@ -70,7 +68,6 @@ let project = Project(
             buildableFolders: ["OpenUI/Sources"],
             dependencies: [
                 .target(name: "OpenKit"),
-                .external(name: "SwiftUINavigation"),
                 .external(name: "Sharing"),
                 .external(name: "KeyboardShortcuts"),
             ]

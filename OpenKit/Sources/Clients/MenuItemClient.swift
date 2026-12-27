@@ -30,7 +30,9 @@ extension MenuItemClient: DependencyKey {
 }
 
 extension MenuItemClient: TestDependencyKey {
-    public static var testValue: Self {
+    public static var testValue: Self { Self() }
+
+    public static var noop: Self {
         Self(isTrusted: { false }, requestAccess: {}, scan: { [] }, perform: { _ in })
     }
 }

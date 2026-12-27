@@ -6,13 +6,17 @@ import IdentifiedCollections
 @DependencyClient
 public struct AppIndexClient: Sendable {
     public var scan: @Sendable (_ includeSystemApps: Bool) async -> IdentifiedArrayOf<AppEntry> = { _ in [] }
+    public var isInstalled: @Sendable (_ url: URL) -> Bool = { _ in false }
 }
 
 extension AppIndexClient: DependencyKey {
     public static var liveValue: Self {
-        Self(scan: { includeSystemApps in
-            await AppIndexer.shared.scan(includeSystemApps: includeSystemApps)
-        })
+        Self(
+            scan: { includeSystemApps in
+                await AppIndexer.shared.scan(includeSystemApps: includeSystemApps)
+            },
+            isInstalled: { FileManager.default.fileExists(atPath: $0.path) }
+        )
     }
 }
 

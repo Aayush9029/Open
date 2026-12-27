@@ -1,5 +1,4 @@
 import AppKit
-import Dependencies
 import OpenKit
 import SwiftUI
 
@@ -18,7 +17,6 @@ struct OpenApp: App {
             exit(0)
         }
         NSApplication.shared.setActivationPolicy(.accessory)
-        prepareDependencies { _ in }
     }
 
     var body: some Scene {

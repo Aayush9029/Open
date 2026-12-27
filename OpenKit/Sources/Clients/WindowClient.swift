@@ -1,9 +1,11 @@
 import AppKit
 import Dependencies
+import DependenciesMacros
 
+@DependencyClient
 public struct WindowClient: Sendable {
     public var createPanel: @MainActor @Sendable (_ content: NSView) -> Void
-    public var isVisible: @MainActor @Sendable () -> Bool
+    public var isVisible: @MainActor @Sendable () -> Bool = { false }
     public var show: @MainActor @Sendable () -> Void
     public var hide: @MainActor @Sendable () -> Void
     public var reposition: @MainActor @Sendable () -> Void
@@ -26,7 +28,9 @@ extension WindowClient: DependencyKey {
 }
 
 extension WindowClient: TestDependencyKey {
-    public static let testValue = WindowClient(
+    public static var testValue: Self { Self() }
+
+    public static let noop = WindowClient(
         createPanel: { _ in },
         isVisible: { false },
         show: {},

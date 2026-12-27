@@ -2,7 +2,7 @@
 
 Open is a macOS app launcher: a hot key shows a Liquid Glass panel that fuzzy-matches installed apps, ranks them by frecency, and supports aliases and an actions panel. Status: prototype (0.1.0), paused since July 2026. Private repository `Aayush9029/Open`.
 
-Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sharing, Tagged, SwiftNavigation, CasePaths), KeyboardShortcuts.
+Stack: Swift, SwiftUI and AppKit, Tuist, Point-Free libraries (Dependencies, Sharing, IdentifiedCollections, Tagged, IssueReporting), KeyboardShortcuts.
 
 ## Commands
 

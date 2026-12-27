@@ -9,7 +9,8 @@ import Testing
 @MainActor
 @Suite(.dependencies {
     $0.date = .constant(Date(timeIntervalSince1970: 1_000_000))
-    $0.windowClient = .testValue
+    $0.windowClient = .noop
+    $0.menuItemClient = .noop
     $0.appLauncherClient = AppLauncherClient(launch: { _ in }, revealInFinder: { _ in }, isRunning: { _ in false })
 })
 struct LauncherModelTests {
@@ -135,15 +136,16 @@ struct LauncherModelTests {
 
     @Test(.dependencies {
         $0.loginItemClient = LoginItemClient(isEnabled: { false }, setEnabled: { _ in })
-        $0.appIndexClient = AppIndexClient(scan: { _ in
+        $0.appIndexClient.scan = { _ in
             IdentifiedArray(uniqueElements: ["Numbers", "Soundly"].map {
                 AppEntry(id: .init(rawValue: $0), name: $0, bundleID: $0, url: URL(filePath: "/"), version: nil)
             })
-        })
-        $0.settingsIndexClient = SettingsIndexClient(scan: { [
+        }
+        $0.appIndexClient.isInstalled = { _ in false }
+        $0.settingsIndexClient.scan = { [
             setting("Displays"), setting("Sound"), setting("Desktop & Dock"),
             setting("Night Shift options", pane: "Displays", keywords: "warm, sunset"),
-        ] })
+        ] }
     })
     func settingsMatchByWordAndRankBelowEqualApps() async {
         let model = model([app("Soundly"), app("Numbers")])
@@ -168,7 +170,7 @@ struct LauncherModelTests {
             version: nil, menuItem: .init(appName: "X", path: ["File"], shortcut: "⇧⌘E")
         )
         await withDependencies {
-            $0.appIndexClient = AppIndexClient(scan: { _ in [] })
+            $0.appIndexClient.scan = { _ in [] }
             $0.menuItemClient.isTrusted = { true }
             $0.menuItemClient.scan = { [export] }
             $0.menuItemClient.perform = { id in performed.withValue { $0.append(id.rawValue) } }
@@ -342,7 +344,7 @@ struct LauncherModelTests {
     // MARK: Reindexing
 
     @Test(.dependencies {
-        $0.appIndexClient = AppIndexClient(scan: { _ in [AppEntry(id: .init(rawValue: "a"), name: "A", bundleID: "a", url: URL(filePath: "/Applications/A.app"), version: nil), AppEntry(id: .init(rawValue: "b"), name: "B", bundleID: "b", url: URL(filePath: "/Applications/B.app"), version: nil)] })
+        $0.appIndexClient.scan = { _ in [AppEntry(id: .init(rawValue: "a"), name: "A", bundleID: "a", url: URL(filePath: "/Applications/A.app"), version: nil), AppEntry(id: .init(rawValue: "b"), name: "B", bundleID: "b", url: URL(filePath: "/Applications/B.app"), version: nil)] }
     })
     func reindexReplacesTheCache() async {
         let model = LauncherModel()
@@ -352,11 +354,11 @@ struct LauncherModelTests {
     }
 
     @Test(.dependencies {
-        $0.appIndexClient = AppIndexClient(scan: { includeSystem in
+        $0.appIndexClient.scan = { includeSystem in
             includeSystem
                 ? [AppEntry(id: .init(rawValue: "s"), name: "SystemApp", bundleID: "s", url: URL(filePath: "/System/Applications/SystemApp.app"), version: nil)]
                 : []
-        })
+        }
     })
     func reindexHonorsIncludeSystemAppsFlag() async {
         let model = LauncherModel()

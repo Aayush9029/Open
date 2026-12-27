@@ -8,13 +8,13 @@ import Sharing
 @MainActor
 @Observable
 public final class LauncherModel {
-    @ObservationIgnored @Shared(.appIndex) public var appIndex: IdentifiedArrayOf<AppEntry> = []
-    @ObservationIgnored @Shared(.launchStats) public var launchStats: [String: LaunchStat] = [:]
-    @ObservationIgnored @Shared(.appAliases) public var appAliases: [String: [String]] = [:]
-    @ObservationIgnored @Shared(.hiddenApps) public var hiddenApps: Set<String> = []
-    @ObservationIgnored @Shared(.hasLaunchedBefore) public var hasLaunchedBefore: Bool = false
-    @ObservationIgnored @Shared(.hasRequestedMenuAccess) private var hasRequestedMenuAccess: Bool = false
-    @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps: Bool = true
+    @ObservationIgnored @Shared(.appIndex) public var appIndex
+    @ObservationIgnored @Shared(.launchStats) public var launchStats
+    @ObservationIgnored @Shared(.appAliases) public var appAliases
+    @ObservationIgnored @Shared(.hiddenApps) public var hiddenApps
+    @ObservationIgnored @Shared(.hasLaunchedBefore) public var hasLaunchedBefore
+    @ObservationIgnored @Shared(.hasRequestedMenuAccess) private var hasRequestedMenuAccess
+    @ObservationIgnored @Shared(.includeSystemApps) public var includeSystemApps
 
     /// Updates the selection in the same transaction, so a keystroke costs one view update, not two.
     public var searchText = "" {
@@ -259,7 +259,7 @@ public final class LauncherModel {
             try loginItemClient.setEnabled(enabled)
             launchAtLoginEnabled = enabled
         } catch {
-            reportIssue("Failed to update login item: \(error.localizedDescription)")
+            reportIssue(error, "Failed to update login item")
         }
     }
 
@@ -275,6 +275,6 @@ public final class LauncherModel {
 
     private var needsAppIndexRepair: Bool {
         appIndex[id: AppEntry.ID(rawValue: Self.safariBundleID)] == nil
-            && FileManager.default.fileExists(atPath: Self.safariAppURL.path)
+            && appIndexClient.isInstalled(Self.safariAppURL)
     }
 }

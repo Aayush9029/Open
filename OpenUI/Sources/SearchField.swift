@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import OpenKit
 import SwiftUI
 
@@ -17,7 +18,7 @@ struct SearchField: NSViewRepresentable {
         field.model = model
         field.delegate = context.coordinator
         field.font = .systemFont(ofSize: 24)
-        field.placeholderString = model.scope.prompt
+        field.promptText = model.scope.prompt
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -44,8 +45,10 @@ struct SearchField: NSViewRepresentable {
         init(_ parent: SearchField) { self.parent = parent }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
-            parent.model.searchText = field.stringValue
+            guard let field = notification.object as? ModelTextField else { return }
+            let text = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+            field.updatePlaceholderVisibility(isEmpty: text.isEmpty)
+            parent.model.searchText = text
         }
 
         @MainActor private func moveSideways(_ offset: Int) -> Bool {
@@ -81,29 +84,156 @@ final class ModelTextField: NSTextField {
         set {}
     }
 
+    private static let placeholderFont = NSFont.systemFont(ofSize: 24)
+    private static let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    private static let placeholderAttrs: [NSAttributedString.Key: Any] = [
+        .font: placeholderFont,
+        NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+    ]
+
     var model: LauncherModel?
+    private let placeholderLayer = CALayer()
+    private var placeholderCache: [String: (image: CGImage, size: NSSize)] = [:]
+    private var cachedAppearance: NSAppearance.Name?
+    private var cachedScale: CGFloat = 0
+
+    var promptText = "" {
+        didSet {
+            guard promptText != oldValue else { return }
+            setAccessibilityPlaceholderValue(promptText)
+            renderPlaceholder()
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.addSublayer(placeholderLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override func invalidateIntrinsicContentSize() {}
+
+    override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return }
+        super.setFrameSize(newSize)
+        if placeholderLayer.contents != nil {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let size = placeholderLayer.bounds.size
+            placeholderLayer.frame = NSRect(x: 2, y: floor((newSize.height - size.height) / 2), width: size.width, height: size.height)
+            CATransaction.commit()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        placeholderCache.removeAll()
+        cachedAppearance = nil
+        renderPlaceholder()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        let scale = window?.backingScaleFactor ?? 2
+        guard scale != cachedScale else { return }
+        placeholderCache.removeAll()
+        renderPlaceholder()
+    }
+
+    func updatePlaceholderVisibility(isEmpty: Bool) {
+        let hide = !isEmpty
+        if placeholderLayer.isHidden != hide {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            placeholderLayer.isHidden = hide
+            CATransaction.commit()
+        }
+    }
 
     /// AppKit re-runs layout when the query changes, which covers resets made by the model.
     override func layout() {
         if let query = model?.searchText {
             if let editor = currentEditor() as? NSTextView {
-                let current = editor.string
-                if current != query {
-                    if !current.isEmpty, !query.isEmpty {
-                        editor.string = query
-                        editor.setSelectedRange(NSRange(location: query.utf16.count, length: 0))
-                    } else {
-                        stringValue = query
-                    }
+                if editor.string != query {
+                    editor.string = query
+                    editor.setSelectedRange(NSRange(location: query.utf16.count, length: 0))
                 }
             } else if stringValue != query {
                 stringValue = query
             }
+            updatePlaceholderVisibility(isEmpty: query.isEmpty)
         }
-        if let prompt = model?.scope.prompt, placeholderString != prompt { placeholderString = prompt }
+        if let prompt = model?.scope.prompt, promptText != prompt {
+            promptText = prompt
+        }
         super.layout()
+    }
+
+    private func renderPlaceholder() {
+        guard !promptText.isEmpty else {
+            placeholderLayer.contents = nil
+            return
+        }
+        let scale = window?.backingScaleFactor ?? 2
+        let appearanceName = effectiveAppearance.name
+        if cachedAppearance != appearanceName || cachedScale != scale {
+            placeholderCache.removeAll()
+            cachedAppearance = appearanceName
+            cachedScale = scale
+        }
+        let entry: (image: CGImage, size: NSSize)
+        if let cached = placeholderCache[promptText] {
+            entry = cached
+        } else {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: promptText, attributes: Self.placeholderAttrs))
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            let size = NSSize(width: ceil(width), height: ceil(ascent + descent))
+            let pxW = max(1, Int(ceil(size.width * scale)))
+            let pxH = max(1, Int(ceil(size.height * scale)))
+            var cgColor = NSColor.placeholderTextColor.cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                cgColor = NSColor.placeholderTextColor.cgColor
+            }
+            guard let ctx = CGContext(
+                data: nil, width: pxW, height: pxH, bitsPerComponent: 8,
+                bytesPerRow: pxW * 4, space: Self.colorSpace, bitmapInfo: Self.bitmapInfo
+            ) else { return }
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.setFillColor(cgColor)
+            ctx.textPosition = CGPoint(x: 0, y: ceil(descent))
+            CTLineDraw(line, ctx)
+            guard let img = ctx.makeImage() else { return }
+            entry = (img, size)
+            placeholderCache[promptText] = entry
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        placeholderLayer.contentsScale = scale
+        placeholderLayer.contents = entry.image
+        placeholderLayer.frame = NSRect(
+            x: 2, y: floor((bounds.height - entry.size.height) / 2),
+            width: entry.size.width, height: entry.size.height
+        )
+        CATransaction.commit()
+    }
+}
+
+/// Locks Writing Tools off so AppKit cannot re-enable it when setting up field editor attributes.
+private final class SearchFieldEditor: NSTextView {
+    override var writingToolsBehavior: NSWritingToolsBehavior {
+        get { .none }
+        set {}
+    }
+
+    override var allowedWritingToolsResultOptions: NSWritingToolsResultOptions {
+        get { [] }
+        set {}
     }
 }
 
@@ -111,7 +241,7 @@ final class ModelTextField: NSTextField {
 /// viewport subview churn, while keeping full IME and undo support.
 private final class SearchFieldCell: NSTextFieldCell {
     private lazy var editor: NSTextView = {
-        let view = NSTextView()
+        let view = SearchFieldEditor()
         view.isFieldEditor = true
         view.isRichText = false
         view.allowsUndo = true
@@ -127,7 +257,6 @@ private final class SearchFieldCell: NSTextFieldCell {
         view.isAutomaticDataDetectionEnabled = false
         view.isAutomaticLinkDetectionEnabled = false
         view.smartInsertDeleteEnabled = false
-        view.writingToolsBehavior = .none
         view.usesAdaptiveColorMappingForDarkAppearance = false
         // Accessing layoutManager opts into TextKit 1, avoiding per-keystroke viewport subviews.
         _ = view.layoutManager

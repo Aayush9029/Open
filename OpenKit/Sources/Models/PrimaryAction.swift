@@ -13,7 +13,7 @@ public extension AppEntry {
         case .copy: return .copy
         case .uninstall: return .uninstall
         case .open: return item?.sourceName == ScopeItem.joinTitle ? .join : .open
-        case nil: return setting == nil ? .openApp : .openSetting
+        case nil: return isFolder ? .open : setting == nil ? .openApp : .openSetting
         }
     }
 }

@@ -219,7 +219,9 @@ public final class IconCache {
             switch url.scheme {
             case "symbol": IconTile.drawSymbol(url.absoluteString.replacing("symbol:", with: ""), in: bounds)
             case "asset": IconTile.drawAsset(url.absoluteString.replacing("asset:", with: ""), in: bounds)
-            default: NSWorkspace.shared.icon(forFile: url.path).draw(in: bounds)
+            default:
+                let icon = NSWorkspace.shared.icon(forFile: url.path)
+                if url.hasDirectoryPath, url.pathExtension.isEmpty { IconTile.drawFolder(icon, in: bounds) } else { icon.draw(in: bounds) }
             }
         }
     }

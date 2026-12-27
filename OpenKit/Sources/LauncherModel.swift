@@ -107,6 +107,7 @@ public final class LauncherModel {
     /// Flat bonus added to a query→alias match so user-defined aliases outrank incidental name hits.
     nonisolated static let aliasBonus = 50
     private static let safariBundleID = "com.apple.Safari"
+    private static let finderBundleID = "com.apple.finder"
     private static let safariAppURL = URL(filePath: "/System/Cryptexes/App/System/Applications/Safari.app")
 
     @ObservationIgnored private var searchCache = SearchCache()
@@ -704,7 +705,8 @@ public final class LauncherModel {
     }
 
     private var needsAppIndexRepair: Bool {
-        appIndex[id: AppEntry.ID(rawValue: Self.safariBundleID)] == nil
-            && appIndexClient.isInstalled(Self.safariAppURL)
+        [(Self.safariBundleID, Self.safariAppURL), (Self.finderBundleID, AppEntry.finderURL)].contains { id, url in
+            appIndex[id: AppEntry.ID(rawValue: id)] == nil && appIndexClient.isInstalled(url)
+        }
     }
 }

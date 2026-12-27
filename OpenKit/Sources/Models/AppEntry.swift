@@ -65,6 +65,9 @@ public struct AppEntry: SearchItem, Codable, Hashable {
     }
 
     public var isApp: Bool { !needsQuery && snippet == nil && item == nil }
+    static let folderPrefix = "folder:"
+    static let finderURL = URL(filePath: "/System/Library/CoreServices/Finder.app")
+    public var isFolder: Bool { bundleID?.hasPrefix(Self.folderPrefix) == true }
     /// Settings, menu items and commands wait until something is typed.
     var needsQuery: Bool { setting != nil || menuItem != nil || command != nil }
 

@@ -39,6 +39,19 @@ enum IconTile {
         drawEdge(tile)
     }
 
+    /// macOS tints folders with the accent color, which would hide them on a selected row.
+    static func drawFolder(_ icon: NSImage, in bounds: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        icon.draw(in: bounds)
+        context.setBlendMode(.color)
+        context.setFillColor(CGColor(srgbRed: 0.2, green: 0.65, blue: 0.95, alpha: 1))
+        context.fill(bounds)
+        context.setBlendMode(.normal)
+        icon.draw(in: bounds, from: .zero, operation: .destinationIn, fraction: 1)
+        context.endTransparencyLayer()
+    }
+
     /// Tints the shape as a whole. A palette would paint every layer and hide the details of filled symbols.
     private static func draw(_ symbol: NSImage, tint: NSColor, limit: CGFloat, in bounds: NSRect) {
         let scale = min(1, limit / max(symbol.size.width, symbol.size.height))

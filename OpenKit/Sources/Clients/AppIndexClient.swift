@@ -57,6 +57,9 @@ private actor AppIndexer {
                 }
             }
         }
+        // Finder sits among system services that aren't apps to open, so it is added by itself.
+        if let finder = makeEntry(url: AppEntry.finderURL, fileManager: fileManager) { entries.append(finder) }
+        entries.append(contentsOf: FolderIndexer.folders(home: fileManager.homeDirectoryForCurrentUser))
         entries.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return entries
     }
@@ -87,5 +90,22 @@ private actor AppIndexer {
         let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String
         let identifier = AppEntry.ID(rawValue: bundleID ?? url.path)
         return AppEntry(id: identifier, name: name, bundleID: bundleID, url: url, version: version)
+    }
+}
+
+enum FolderIndexer {
+    /// The usual folders that exist on this Mac. Their icons come from the system.
+    static func folders(home: URL) -> [AppEntry] {
+        let folders = ["Desktop", "Documents", "Downloads", "Developer"].map { home.appending(path: $0, directoryHint: .isDirectory) }
+            + [URL(filePath: "/Applications", directoryHint: .isDirectory), home]
+        return folders.compactMap { url in
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+            let id = AppEntry.folderPrefix + url.path
+            return AppEntry(
+                id: .init(rawValue: id), name: url == home ? "Home Folder" : FileManager.default.displayName(atPath: url.path),
+                bundleID: id, url: url, version: nil
+            )
+        }
     }
 }

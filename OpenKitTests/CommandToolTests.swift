@@ -91,4 +91,19 @@ struct CommandToolTests {
         #expect(entries.last?.item?.action == .uninstall(name: "slack"))
         #expect(Mole.script(tool: "/bin/mo", name: "Bob's; reboot").contains("'/bin/mo' uninstall -- 'Bob'\\''s; reboot'"))
     }
+
+    @Test func onlyExistingFoldersAreListed() throws {
+        let home = URL.temporaryDirectory.appending(component: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appending(path: "Downloads"), withIntermediateDirectories: true)
+        try Data().write(to: home.appending(path: "Developer"))
+        let folders = FolderIndexer.folders(home: home)
+        expectNoDifference(folders.map(\.name), ["Downloads", "Applications", "Home Folder"])
+        #expect(folders.allSatisfy { $0.isFolder && $0.isApp && $0.primaryAction == .open })
+    }
+
+    @Test func liveIndexHasFinder() async {
+        let apps = await AppIndexClient.liveValue.scan(includeSystemApps: false)
+        #expect(apps[id: "com.apple.finder"]?.name == "Finder")
+    }
 }

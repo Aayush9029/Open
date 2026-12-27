@@ -15,11 +15,12 @@ extension AppLauncherClient: DependencyKey {
         Self(
             launch: { app in
                 await MainActor.run {
-                    if app.setting != nil {
+                    if app.setting != nil || app.isFolder {
                         NSWorkspace.shared.open(app.url)
                         return
                     }
-                    if let bundleID = app.bundleID,
+                    // Finder is always running, and only a new open request gives it a window.
+                    if app.url != AppEntry.finderURL, let bundleID = app.bundleID,
                        let existing = NSRunningApplication
                            .runningApplications(withBundleIdentifier: bundleID).first {
                         existing.activate()

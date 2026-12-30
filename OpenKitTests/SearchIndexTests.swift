@@ -14,4 +14,25 @@ import Testing
             }
         }
     }
+
+    @Test func emojiPrefixesPreserveWordScoresAndTieOrder() {
+        let entries = ["Red heart", "Heart", "Red hearts", "Café", "旗 日本", "A b", "Fire", "Red"].enumerated().map { i, name in
+            AppEntry(
+                id: .init(rawValue: "emoji:\(i)"), name: name, bundleID: nil, url: URL(string: "emoji:")!, version: nil,
+                snippet: .init(kind: .emoji, text: String(i), keywords: i == 0 ? "love red red" : "fire")
+            )
+        }
+        var cache = SearchCache()
+        for query in ["r", "re", "red", "red h", "red heart", "red", "HEART", "fire", "a b", "cafe", "日", "本", "love", "?!"] {
+            let results = cache.results(query: query, baseVersion: 0, menuVersion: 1, sharedVersion: 0, now: .distantPast) {
+                .init(apps: [], commands: [], settings: [], menuItems: entries, aliases: [:], hidden: [], stats: [:])
+            }
+            let needle = WordQuery(query)
+            let expected = entries.compactMap { entry -> (AppEntry.ID, Int)? in
+                let candidate = WordCandidate(emoji: entry.name, keywords: entry.snippet?.keywords ?? "")
+                return candidate.score(needle).map { (entry.id, $0) }
+            }.sorted { $0.1 > $1.1 }
+            #expect(results.map(\.id) == expected.map(\.0))
+        }
+    }
 }

@@ -118,7 +118,7 @@ public final class IconCache {
     private var persistentKeys: Set<Key> = []
     private let emojiCache: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 160
+        cache.countLimit = 512
         return cache
     }()
 

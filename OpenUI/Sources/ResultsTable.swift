@@ -751,12 +751,14 @@ private final class EmojiRowView: NSView, NSViewToolTipOwner {
     }
 
     override func accessibilityHitTest(_ point: NSPoint) -> Any? {
-        guard let window else { return super.accessibilityHitTest(point) }
-        let local = convert(window.convertPoint(fromScreen: point), from: nil)
-        if let col = column(at: local) {
-            return buttons[col]
+        guard Thread.isMainThread else { return super.accessibilityHitTest(point) }
+        nonisolated(unsafe) var hit: EmojiCellAccessibilityElement?
+        MainActor.assumeIsolated {
+            guard let window else { return }
+            let local = convert(window.convertPoint(fromScreen: point), from: nil)
+            if let col = column(at: local) { hit = buttons[col] }
         }
-        return super.accessibilityHitTest(point)
+        return hit ?? super.accessibilityHitTest(point)
     }
 
     fileprivate func accessibilityLabel(for column: Int) -> String? {
@@ -799,10 +801,25 @@ private final class EmojiCellAccessibilityElement: NSAccessibilityElement {
     }
 
     override func accessibilityParent() -> Any? { row }
-    override func accessibilityLabel() -> String? { row?.accessibilityLabel(for: column) }
-    override func isAccessibilitySelected() -> Bool { row?.isAccessibilitySelected(for: column) ?? false }
-    override func accessibilityFrame() -> NSRect { row?.accessibilityScreenFrame(for: column) ?? .zero }
-    override func accessibilityPerformPress() -> Bool { row?.performPress(for: column) ?? false }
+    override func accessibilityLabel() -> String? {
+        guard Thread.isMainThread else { return nil }
+        return MainActor.assumeIsolated { [row, column] in row?.accessibilityLabel(for: column) }
+    }
+
+    override func isAccessibilitySelected() -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [row, column] in row?.isAccessibilitySelected(for: column) ?? false }
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        guard Thread.isMainThread else { return .zero }
+        return MainActor.assumeIsolated { [row, column] in row?.accessibilityScreenFrame(for: column) ?? .zero }
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [row, column] in row?.performPress(for: column) ?? false }
+    }
 }
 
 @MainActor

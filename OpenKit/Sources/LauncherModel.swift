@@ -78,7 +78,10 @@ public final class LauncherModel {
     @ObservationIgnored private var eventScan: Task<Void, Never>?
     /// Commands of the app in use, read again each time the panel opens.
     public private(set) var menuItems: [AppEntry] = [] {
-        didSet { menuVersion &+= 1; notifyObservers() }
+        didSet {
+            menuVersion &+= 1
+            if scope == .root && !searchText.isEmpty { notifyObservers() }
+        }
     }
     public private(set) var canSearchMenuItems = false
     @ObservationIgnored private var menuScan: Task<Void, Never>?
@@ -124,6 +127,7 @@ public final class LauncherModel {
     @ObservationIgnored private var scopeVersion = 0
     @ObservationIgnored private var isNotifyingBatch = false
     @ObservationIgnored private var lastReindexAt: Date?
+    @ObservationIgnored private var openedScope = false
     @ObservationIgnored private var nextObserverID = 0
     @ObservationIgnored private var observers: [(id: Int, handler: @MainActor () -> Void)] = []
     private var sharedChangeToken = 0 {
@@ -387,11 +391,10 @@ public final class LauncherModel {
     }
 
     public func show() {
+        windowClient.show()
         refreshCommands()
         scanMenuItems()
         refreshNextEvent()
-        windowClient.reposition()
-        windowClient.show()
     }
 
     public func hide() {
@@ -403,19 +406,23 @@ public final class LauncherModel {
     /// Resets while the panel is hidden so the next hot key press shows an already laid out list.
     public func panelDidClose() {
         menuScan?.cancel()
-        menuItems = []
+        menuScan = nil
+        let releaseMemory = openedScope
+        openedScope = false
+        if !menuItems.isEmpty { menuItems = [] }
         resetSearch()
         NotificationCenter.default.post(name: Self.panelDidCloseNotification, object: self)
-        malloc_zone_pressure_relief(nil, 0)
         let shouldReindex = lastReindexAt.map { date.now.timeIntervalSince($0) >= 60 } ?? true
+        guard releaseMemory || shouldReindex else { return }
         Task {
             if shouldReindex { await reindex() }
             try? await Task.sleep(for: .milliseconds(150))
-            malloc_zone_pressure_relief(nil, 0)
+            if !windowClient.isVisible() { malloc_zone_pressure_relief(nil, 0) }
         }
     }
 
     public func open(_ newScope: Scope) {
+        openedScope = true
         batchObservers {
             scope = newScope
             lookupHost = nil
@@ -584,6 +591,10 @@ public final class LauncherModel {
     }
 
     private func resetSearch() {
+        if pendingConfirmation == nil, scope == .root, searchText.isEmpty {
+            searchChanged()
+            return
+        }
         batchObservers {
             if pendingConfirmation != nil { pendingConfirmation = nil }
             if scope != .root {
@@ -677,6 +688,7 @@ public final class LauncherModel {
             guard !Task.isCancelled, menuItems != items else { return }
             let hadSelection = selection != nil
             menuItems = items
+            guard scope == .root, !searchText.isEmpty || !hadSelection else { return }
             if !hadSelection || !filteredApps.contains(where: { $0.id == selection?.id }) { searchChanged() }
         }
     }

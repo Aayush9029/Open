@@ -200,49 +200,12 @@ private final class ClipboardRecorder {
 /// Reads the emoji names and search words that macOS ships for its own picker.
 enum EmojiIndexer {
     private static let root = "/System/Library/PrivateFrameworks/CoreEmoji.framework"
-    /// Single contiguous UTF-8 blob (`emoji\0name\0keywords\n` per entry) so repeat opens skip plist parsing
-    /// without pinning thousands of small heap allocations in malloc pages.
-    private static let packed: [UInt8] = loadPacked()
+    static let index = SearchIndex(orderedItems: loadEntries(), aliases: [:])
 
-    private static let sharedEmojiURL = URL(string: "emoji:")!
+    static func scan() -> [AppEntry] { index.apps }
 
-    static func scan() -> [AppEntry] {
-        var entries: [AppEntry] = []
-        entries.reserveCapacity(2000)
-        packed.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            let total = buf.count
-            var i = 0
-            while i < total {
-                var eEnd = i
-                while eEnd < total, base[eEnd] != 0 { eEnd += 1 }
-                let emoji = String(decoding: UnsafeBufferPointer(start: base.advanced(by: i), count: eEnd - i), as: UTF8.self)
-                let nStart = eEnd + 1
-                var nEnd = nStart
-                while nEnd < total, base[nEnd] != 0 { nEnd += 1 }
-                let name = String(decoding: UnsafeBufferPointer(start: base.advanced(by: nStart), count: nEnd - nStart), as: UTF8.self)
-                let kStart = nEnd + 1
-                var kEnd = kStart
-                while kEnd < total, base[kEnd] != 0x0A { kEnd += 1 }
-                let keywords = kEnd > kStart
-                    ? String(decoding: UnsafeBufferPointer(start: base.advanced(by: kStart), count: kEnd - kStart), as: UTF8.self)
-                    : ""
-                i = kEnd + 1
-                entries.append(AppEntry(
-                    id: .init(rawValue: "emoji:\(emoji)"),
-                    name: name,
-                    bundleID: nil,
-                    url: sharedEmojiURL,
-                    version: nil,
-                    snippet: .init(kind: .emoji, text: emoji, keywords: keywords)
-                ))
-            }
-        }
-        return entries
-    }
-
-    private static func loadPacked() -> [UInt8] {
-        let blob: [UInt8] = autoreleasepool {
+    private static func loadEntries() -> [AppEntry] {
+        let entries: [AppEntry] = autoreleasepool {
             let resources = URL(filePath: "\(root)/Resources")
             guard let names = readStringMap(resources.appending(path: "en.lproj/AppleName.strings")) else { return [] }
             let words = readKeywordMap(resources.appending(path: "SearchModel-en/document_index.plist"))
@@ -250,22 +213,20 @@ enum EmojiIndexer {
             let sorted = names
                 .map { (emoji: $0.key, name: $0.value, number: number($0.key) ?? .max) }
                 .sorted { ($0.number, $0.name, $0.emoji) < ($1.number, $1.name, $1.emoji) }
-            var out: [UInt8] = []
-            out.reserveCapacity(160_000)
-            for item in sorted {
-                let titled = item.name.prefix(1).uppercased() + item.name.dropFirst()
-                let kw = words[item.number] ?? ""
-                out.append(contentsOf: item.emoji.utf8)
-                out.append(0)
-                out.append(contentsOf: titled.utf8)
-                out.append(0)
-                out.append(contentsOf: kw.utf8)
-                out.append(0x0A)
+            let url = URL(string: "emoji:")!
+            return sorted.map { item in
+                AppEntry(
+                    id: .init(rawValue: "emoji:\(item.emoji)"),
+                    name: item.name.prefix(1).uppercased() + item.name.dropFirst(),
+                    bundleID: nil,
+                    url: url,
+                    version: nil,
+                    snippet: .init(kind: .emoji, text: item.emoji, keywords: words[item.number] ?? "")
+                )
             }
-            return out
         }
         malloc_zone_pressure_relief(nil, 0)
-        return blob
+        return entries
     }
 
     /// The number of an emoji in Apple's tables, which is also its place in the system picker.

@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Dependencies
 import DependenciesMacros
 
@@ -61,6 +62,19 @@ private final class PanelHost: NSObject, NSWindowDelegate {
     var onResign: (@MainActor @Sendable () -> Void)?
 
     private let panelSize = NSSize(width: 760, height: 480)
+    private var isHiding = false
+    private var needsCloseCleanup = false
+
+    // AppKit handles focus and may delay window removal by several frames. Ask WindowServer
+    // to remove our panel immediately when SkyLight is available.
+    private static let fastOrderOut: ((Int32) -> Void)? = {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+              let cidSym = dlsym(handle, "SLSMainConnectionID"),
+              let orderSym = dlsym(handle, "SLSOrderWindow") else { return nil }
+        let connection = unsafeBitCast(cidSym, to: (@convention(c) () -> Int32).self)
+        let orderWindow = unsafeBitCast(orderSym, to: (@convention(c) (Int32, Int32, Int32, Int32) -> Int32).self)
+        return { wid in _ = orderWindow(connection(), wid, 0, 0) }
+    }()
 
     func createPanel(_ content: NSView) {
         let panel = LauncherPanel(
@@ -77,6 +91,7 @@ private final class PanelHost: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.isMovableByWindowBackground = true
+        panel.animationBehavior = .none
 
         content.wantsLayer = true
         content.layer?.cornerRadius = 20
@@ -97,13 +112,21 @@ private final class PanelHost: NSObject, NSWindowDelegate {
     }
 
     func show() {
+        finishClosing()
         reposition()
         panel?.makeKeyAndOrderFront(nil)
         panel?.invalidateShadow()
     }
 
     func hide() {
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible, !isHiding else { return }
+        isHiding = true
+        defer { isHiding = false }
+        let number = panel.windowNumber
+        panel.orderOut(nil)
+        if number > 0, !panel.isVisible, let id = Int32(exactly: number) {
+            Self.fastOrderOut?(id)
+        }
     }
 
     func reposition() {
@@ -114,7 +137,9 @@ private final class PanelHost: NSObject, NSWindowDelegate {
             x: visible.midX - size.width / 2,
             y: visible.minY + visible.height * 0.62 - size.height / 2
         )
-        panel.setFrameOrigin(origin)
+        if panel.frame.origin != origin {
+            panel.setFrameOrigin(origin)
+        }
     }
 
     func showSettings(_ content: NSView) {
@@ -144,6 +169,15 @@ private final class PanelHost: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === panel else { return }
         hide()
+        needsCloseCleanup = true
+        DispatchQueue.main.async { [weak self] in self?.finishClosing() }
+    }
+
+    // A second hot key can arrive before the deferred reset. Finish it before accepting new input.
+    private func finishClosing() {
+        guard needsCloseCleanup, panel?.isVisible == false else { return }
+        needsCloseCleanup = false
         onResign?()
+        panel?.layoutIfNeeded()
     }
 }

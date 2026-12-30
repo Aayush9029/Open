@@ -18,9 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = Self.bootstrapModel ?? LauncherModel()
         self.model = model
 
-        let content = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: { [weak self] in
+        let content = LauncherPanelView(model: model, onOpenSettings: { [weak self] in
             self?.showSettings(model: model)
-        }))
+        })
         content.setFrameSize(NSSize(width: 760, height: 480))
 
         windowClient.createPanel(content)
@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeyboardShortcuts.onKeyDown(for: .toggleOpen) { [weak model] in
-            Task { @MainActor in model?.toggle() }
+            model?.toggle()
         }
 
         Task {

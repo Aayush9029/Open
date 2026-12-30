@@ -177,7 +177,7 @@ struct ResultsTable: NSViewRepresentable {
                 pendingConfirmation: newPending, aliasesVersion: newAliasesVersion, aliases: newAliases, showsShortcutHints: newHints, processSort: newSort
             )
             selection = newSelection
-            selectionIndex = Self.findSelectionIndex(newSelection, in: newApps, hint: appsUnchanged ? oldSelectionIndex : nil)
+            selectionIndex = Self.findSelectionIndex(newSelection, in: newApps, columns: newScope.columns, hint: appsUnchanged ? oldSelectionIndex : nil)
 
             isSyncing = true
             CATransaction.begin()
@@ -188,10 +188,11 @@ struct ResultsTable: NSViewRepresentable {
             }
             if modeChanged {
                 if newScope.columns == 1 {
-                    for row in visibleEmojiRows.values { row.removeFromSuperview() }
-                    for row in spareEmojiRows { row.removeFromSuperview() }
-                    visibleEmojiRows.removeAll()
-                    spareEmojiRows.removeAll()
+                    for row in visibleEmojiRows.values {
+                        row.isHidden = true
+                        spareEmojiRows.append(row)
+                    }
+                    visibleEmojiRows.removeAll(keepingCapacity: true)
                 } else {
                     for row in visibleRows.values {
                         row.isHidden = true
@@ -321,10 +322,10 @@ struct ResultsTable: NSViewRepresentable {
             }
         }
 
-        private static func findSelectionIndex(_ id: AppEntry.ID?, in apps: [AppEntry], hint: Int?) -> Int? {
+        private static func findSelectionIndex(_ id: AppEntry.ID?, in apps: [AppEntry], columns: Int, hint: Int?) -> Int? {
             guard let id else { return nil }
             if let hint {
-                for candidate in [hint, hint + 1, hint - 1] where apps.indices.contains(candidate) && apps[candidate].id == id {
+                for candidate in [hint, hint + 1, hint - 1, hint + columns, hint - columns] where apps.indices.contains(candidate) && apps[candidate].id == id {
                     return candidate
                 }
             }
@@ -338,10 +339,10 @@ struct ResultsTable: NSViewRepresentable {
                 let oldRow = oldIndex.map { $0 / columns }
                 let newRow = newIndex.map { $0 / columns }
                 if let oldRow, let view = visibleEmojiRows[oldRow] {
-                    configureEmojiRow(view, itemRow: oldRow)
+                    view.updateSelection(selection)
                 }
                 if let newRow, newRow != oldRow, let view = visibleEmojiRows[newRow] {
-                    configureEmojiRow(view, itemRow: newRow)
+                    view.updateSelection(selection)
                 }
                 return
             }
@@ -632,23 +633,30 @@ private final class HeaderView: NSView {
     @objc private func sortByMemory() { onSort(.memory) }
 }
 
-/// One row of the emoji grid, with a tile for each emoji.
-private final class EmojiRowView: NSView {
+/// One row of the emoji grid, drawing its tiles as CALayers so scrolling and filtering avoid subview and tooltip churn.
+private final class EmojiRowView: NSView, NSViewToolTipOwner {
     private let cells: [EmojiCell]
+    private lazy var buttons = cells.indices.map { EmojiCellAccessibilityElement(row: self, column: $0) }
+    private let onOpen: (AppEntry) -> Void
     private var normalColor: CGColor?
     private var selectedColor: CGColor?
+    private var pressedColumn: Int?
+    private var slotWidth: CGFloat = 0
 
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {}
 
     init(columns: Int, onOpen: @escaping (AppEntry) -> Void) {
-        cells = (0..<columns).map { _ in EmojiCell(onOpen: onOpen) }
+        self.onOpen = onOpen
+        cells = (0..<columns).map { _ in EmojiCell() }
         super.init(frame: .zero)
         wantsLayer = true
         resolveColors()
-        for cell in cells {
-            cell.applyColors(normal: normalColor, selected: selectedColor)
-            addSubview(cell)
+        if let rootLayer = layer {
+            for cell in cells {
+                cell.applyColors(normal: normalColor, selected: selectedColor)
+                rootLayer.addSublayer(cell.tileLayer)
+            }
         }
     }
 
@@ -656,10 +664,26 @@ private final class EmojiRowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func show(_ items: ArraySlice<AppEntry>, selection: AppEntry.ID?) {
-        for (offset, cell) in cells.enumerated() {
-            let index = items.startIndex + offset
-            let item = items.indices.contains(index) ? items[index] : nil
-            cell.update(item: item, isSelected: item != nil && item?.id == selection, normal: normalColor, selected: selectedColor)
+        let cache = IconCache.shared
+        let start = items.startIndex
+        let end = items.endIndex
+        for offset in 0..<cells.count {
+            let index = start + offset
+            let item = index < end ? items[index] : nil
+            cells[offset].update(
+                item: item,
+                isSelected: item != nil && item?.id == selection,
+                normal: normalColor,
+                selected: selectedColor,
+                cache: cache
+            )
+        }
+    }
+
+    func updateSelection(_ selection: AppEntry.ID?) {
+        for cell in cells {
+            let newSelected = cell.item != nil && cell.item?.id == selection
+            cell.updateSelected(newSelected, normal: normalColor, selected: selectedColor)
         }
     }
 
@@ -679,12 +703,81 @@ private final class EmojiRowView: NSView {
         let spacing = PanelMetrics.gridSpacing
         let slot = (row.width + spacing) / CGFloat(cells.count)
         let height = row.height + PanelMetrics.rowSpacing - spacing
+        slotWidth = slot
+        removeAllToolTips()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for (column, cell) in cells.enumerated() {
-            cell.frame = NSRect(x: row.minX + slot * CGFloat(column), y: row.midY - height / 2, width: slot - spacing, height: height)
+            let rect = NSRect(x: row.minX + slot * CGFloat(column), y: row.midY - height / 2, width: slot - spacing, height: height)
+            cell.setFrame(rect)
+            addToolTip(rect, owner: self, userData: UnsafeMutableRawPointer(bitPattern: column + 1))
         }
         CATransaction.commit()
+    }
+
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        guard let data else { return "" }
+        let col = Int(bitPattern: data) - 1
+        guard cells.indices.contains(col), let item = cells[col].item else { return "" }
+        return item.name
+    }
+
+    private func column(at point: NSPoint) -> Int? {
+        guard slotWidth > 0 else { return nil }
+        let col = Int((point.x - PanelMetrics.edge) / slotWidth)
+        guard cells.indices.contains(col), cells[col].item != nil, cells[col].frame.contains(point) else { return nil }
+        return col
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressedColumn = column(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressedColumn = nil }
+        guard let pressed = pressedColumn,
+              column(at: convert(event.locationInWindow, from: nil)) == pressed,
+              let item = cells[pressed].item else { return }
+        onOpen(item)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        var elements: [EmojiCellAccessibilityElement] = []
+        elements.reserveCapacity(cells.count)
+        for (col, cell) in cells.enumerated() where cell.item != nil {
+            elements.append(buttons[col])
+        }
+        return elements
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        guard Thread.isMainThread else { return super.accessibilityHitTest(point) }
+        nonisolated(unsafe) var hit: EmojiCellAccessibilityElement?
+        MainActor.assumeIsolated {
+            guard let window else { return }
+            let local = convert(window.convertPoint(fromScreen: point), from: nil)
+            if let col = column(at: local) { hit = buttons[col] }
+        }
+        return hit ?? super.accessibilityHitTest(point)
+    }
+
+    fileprivate func accessibilityLabel(for column: Int) -> String? {
+        cells.indices.contains(column) ? cells[column].item?.name : nil
+    }
+
+    fileprivate func isAccessibilitySelected(for column: Int) -> Bool {
+        cells.indices.contains(column) ? cells[column].isSelected : false
+    }
+
+    fileprivate func accessibilityScreenFrame(for column: Int) -> NSRect {
+        guard cells.indices.contains(column), let window else { return .zero }
+        return window.convertToScreen(convert(cells[column].frame, to: nil))
+    }
+
+    fileprivate func performPress(for column: Int) -> Bool {
+        guard cells.indices.contains(column), let item = cells[column].item else { return false }
+        onOpen(item)
+        return true
     }
 
     private func resolveColors() {
@@ -695,73 +788,81 @@ private final class EmojiRowView: NSView {
     }
 }
 
-private final class EmojiCell: NSView {
-    private static let iconSize = 38
-    private let icon = CALayer()
-    private let onOpen: (AppEntry) -> Void
-    private var item: AppEntry?
-    private var isSelected = false
+private final class EmojiCellAccessibilityElement: NSAccessibilityElement {
+    private weak var row: EmojiRowView?
+    private let column: Int
 
-    override var wantsUpdateLayer: Bool { true }
-    override func updateLayer() {}
-
-    init(onOpen: @escaping (AppEntry) -> Void) {
-        self.onOpen = onOpen
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = PanelMetrics.highlightRadius
-        layer?.addSublayer(icon)
-        isHidden = true
+    init(row: EmojiRowView, column: Int) {
+        self.row = row
+        self.column = column
+        super.init()
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func update(item newItem: AppEntry?, isSelected newSelected: Bool, normal: CGColor?, selected: CGColor?) {
-        if item?.id != newItem?.id {
-            item = newItem
-            if let newItem {
-                icon.contents = newItem.snippet.flatMap { IconCache.shared.emoji($0.text, points: Self.iconSize) }
-                if isHidden { isHidden = false }
-                toolTip = newItem.name
-            } else {
-                icon.contents = nil
-                if !isHidden { isHidden = true }
-                toolTip = nil
-            }
-        }
-        if isSelected != newSelected {
-            isSelected = newSelected
-            layer?.backgroundColor = newSelected ? selected : normal
-        }
+    override func accessibilityParent() -> Any? { row }
+    override func accessibilityLabel() -> String? {
+        guard Thread.isMainThread else { return nil }
+        return MainActor.assumeIsolated { [row, column] in row?.accessibilityLabel(for: column) }
     }
 
-    override func accessibilityLabel() -> String? { item?.name }
-    override func isAccessibilitySelected() -> Bool { isSelected }
-
-    func applyColors(normal: CGColor?, selected: CGColor?) {
-        layer?.backgroundColor = isSelected ? selected : normal
+    override func isAccessibilitySelected() -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [row, column] in row?.isAccessibilitySelected(for: column) ?? false }
     }
 
-    override func setFrameSize(_ newSize: NSSize) {
-        guard newSize != frame.size else { return }
-        super.setFrameSize(newSize)
-        let side = CGFloat(Self.iconSize)
-        icon.frame = NSRect(x: (newSize.width - side) / 2, y: (newSize.height - side) / 2, width: side, height: side)
-    }
-
-    override func mouseDown(with event: NSEvent) {}
-
-    override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { _ = accessibilityPerformPress() }
+    override func accessibilityFrame() -> NSRect {
+        guard Thread.isMainThread else { return .zero }
+        return MainActor.assumeIsolated { [row, column] in row?.accessibilityScreenFrame(for: column) ?? .zero }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let item else { return false }
-        onOpen(item)
-        return true
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated { [row, column] in row?.performPress(for: column) ?? false }
+    }
+}
+
+@MainActor
+private final class EmojiCell {
+    private static let iconSize = 38
+    let tileLayer = CALayer()
+    private let icon = CALayer()
+    var item: AppEntry?
+    var isSelected = false
+    var frame: NSRect = .zero
+
+    init() {
+        tileLayer.cornerRadius = PanelMetrics.highlightRadius
+        tileLayer.isHidden = true
+        tileLayer.addSublayer(icon)
+    }
+
+    func setFrame(_ rect: NSRect) {
+        frame = rect
+        if tileLayer.frame != rect { tileLayer.frame = rect }
+        let side = CGFloat(Self.iconSize)
+        let iconFrame = NSRect(x: (rect.width - side) / 2, y: (rect.height - side) / 2, width: side, height: side)
+        if icon.frame != iconFrame { icon.frame = iconFrame }
+    }
+
+    func update(item newItem: AppEntry?, isSelected newSelected: Bool, normal: CGColor?, selected: CGColor?, cache: IconCache) {
+        if item?.id != newItem?.id {
+            item = newItem
+            icon.contents = newItem?.snippet.flatMap { cache.emoji($0.text, points: Self.iconSize) }
+            tileLayer.isHidden = newItem == nil
+        }
+        updateSelected(newSelected, normal: normal, selected: selected)
+    }
+
+    func updateSelected(_ newSelected: Bool, normal: CGColor?, selected: CGColor?) {
+        if isSelected != newSelected {
+            isSelected = newSelected
+            tileLayer.backgroundColor = newSelected ? selected : normal
+        }
+    }
+
+    func applyColors(normal: CGColor?, selected: CGColor?) {
+        tileLayer.backgroundColor = isSelected ? selected : normal
     }
 }
 

@@ -19,9 +19,16 @@ let sampleMenuItems = [
 }
 let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
 
+private let benchSuite = URL.temporaryDirectory.appending(component: "art.aayush.OpenBench.\(UUID().uuidString)").path
+atexit {
+    UserDefaults(suiteName: benchSuite)?.removePersistentDomain(forName: benchSuite)
+    unlink(benchSuite + ".plist")
+    unlink(benchSuite)
+}
+
 prepareDependencies {
     $0.defaultFileStorage = .inMemory
-    $0.defaultAppStorage = UserDefaults(suiteName: "art.aayush.OpenBench.\(getpid())")!
+    $0.defaultAppStorage = UserDefaults(suiteName: benchSuite)!
     $0.date = .constant(fixedNow)
     $0.windowClient = .noop
     $0.menuItemClient = .noop
@@ -191,7 +198,7 @@ func benchPanel(_ model: LauncherModel, rounds: Int) {
 
     var window: NSWindow!
     let firstRender = milliseconds {
-        let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
+        let host = LauncherPanelView(model: model, onOpenSettings: {})
         host.setFrameSize(NSSize(width: 760, height: 480))
         window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = host
@@ -255,7 +262,7 @@ func snapshotPanel(_ model: LauncherModel, to directory: String) async {
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
     window.appearance = NSAppearance(named: CommandLine.arguments.contains("--light") ? .aqua : .darkAqua)
     window.backgroundColor = .init(white: 0.12, alpha: 1)
-    let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
+    let host = LauncherPanelView(model: model, onOpenSettings: {})
     window.contentView = host
     window.orderBack(nil)
     pump(0.6)
@@ -519,7 +526,7 @@ func benchEmoji() async {
     pump(0.05)
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
-    let host = NSHostingView(rootView: PanelContentView(model: model, onOpenSettings: {}))
+    let host = LauncherPanelView(model: model, onOpenSettings: {})
     host.setFrameSize(NSSize(width: 760, height: 480))
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = host
@@ -658,7 +665,7 @@ func benchMemory(_ model: LauncherModel) async {
     pump(0.05)
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.accessory)
-    let host = NSHostingView(rootView: PanelContentView(model: memModel, onOpenSettings: {}))
+    let host = LauncherPanelView(model: memModel, onOpenSettings: {})
     host.setFrameSize(NSSize(width: 760, height: 480))
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 760, height: 480), styleMask: .borderless, backing: .buffered, defer: false)
     window.contentView = host

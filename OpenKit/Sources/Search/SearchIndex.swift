@@ -62,6 +62,7 @@ struct SearchIndex {
     let textMeta: [TextMeta]
     let isPureText: Bool
     let hasStatKeys: Bool
+    private var emojiPrefixes: [UInt16: [Int32]] = [:]
 
     init(apps inputApps: IdentifiedArrayOf<AppEntry>, settings: [AppEntry], aliases: [String: [String]], hidden: Set<String>) {
         let sorted = (Array(inputApps) + settings)
@@ -72,6 +73,15 @@ struct SearchIndex {
 
     /// Keeps menu order, which is meaningful and avoids sorting every time the panel opens.
     init(menuItems: [AppEntry], aliases: [String: [String]]) {
+        if aliases.isEmpty, menuItems.first?.snippet?.kind == .emoji {
+            let catalog = EmojiIndexer.index
+            if menuItems.count == catalog.apps.count, menuItems.withUnsafeBufferPointer({ lhs in
+                catalog.apps.withUnsafeBufferPointer { lhs.baseAddress == $0.baseAddress }
+            }) {
+                self = catalog
+                return
+            }
+        }
         var isAllClips = !menuItems.isEmpty
         var totalTextBytes = 0
         for item in menuItems {
@@ -198,7 +208,7 @@ struct SearchIndex {
         self.hasStatKeys = false
     }
 
-    private init(orderedItems: [AppEntry], aliases: [String: [String]]) {
+    init(orderedItems: [AppEntry], aliases: [String: [String]]) {
         var fApps: [FlatApp] = []
         var fAliases: [FlatFuzzy] = []
         var fBytes: [UInt8] = []
@@ -356,6 +366,23 @@ struct SearchIndex {
         textMeta = tMeta
         isPureText = pureText && !statKeys
         hasStatKeys = statKeys
+
+        if !words.isEmpty, aliasedWords.isEmpty, words.allSatisfy({ $0.flags & 2 != 0 }) {
+            for (i, word) in words.enumerated() {
+                let start = Int(word.titleOffset)
+                let end = Int(word.kwOffset) + Int(word.kwLen)
+                for pos in start..<end where wBytes[pos] == 0x20 && pos + 2 < end && wBytes[pos + 1] != 0x20 {
+                    let first = UInt16(wBytes[pos + 1]) << 8
+                    if emojiPrefixes[first]?.last != Int32(i) {
+                        emojiPrefixes[first, default: []].append(Int32(i))
+                    }
+                    let pair = first | UInt16(wBytes[pos + 2])
+                    if emojiPrefixes[pair]?.last != Int32(i) {
+                        emojiPrefixes[pair, default: []].append(Int32(i))
+                    }
+                }
+            }
+        }
     }
 
     private static func appendLowercasedUTF8(
@@ -640,6 +667,11 @@ struct SearchIndex {
 
                             if !canMatchWords {
                                 for idx in aliasedWordIndices { evalWord(Int(idx)) }
+                            } else if !emojiPrefixes.isEmpty, wLen >= 2 {
+                                let key = UInt16(wBytesArr[1]) << 8 | (wLen > 2 ? UInt16(wBytesArr[2]) : 0)
+                                let hits = emojiPrefixes[key] ?? []
+                                let indices = candidateWords.flatMap { $0.count < hits.count ? $0 : nil } ?? hits
+                                for idx in indices { evalWord(Int(idx)) }
                             } else if let candidateWords, aliasedWordIndices.isEmpty {
                                 for idx in candidateWords { evalWord(Int(idx)) }
                             } else {

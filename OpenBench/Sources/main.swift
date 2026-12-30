@@ -19,9 +19,16 @@ let sampleMenuItems = [
 }
 let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
 
+private let benchSuite = URL.temporaryDirectory.appending(component: "art.aayush.OpenBench.\(UUID().uuidString)").path
+atexit {
+    UserDefaults(suiteName: benchSuite)?.removePersistentDomain(forName: benchSuite)
+    unlink(benchSuite + ".plist")
+    unlink(benchSuite)
+}
+
 prepareDependencies {
     $0.defaultFileStorage = .inMemory
-    $0.defaultAppStorage = UserDefaults(suiteName: "art.aayush.OpenBench.\(getpid())")!
+    $0.defaultAppStorage = UserDefaults(suiteName: benchSuite)!
     $0.date = .constant(fixedNow)
     $0.windowClient = .noop
     $0.menuItemClient = .noop

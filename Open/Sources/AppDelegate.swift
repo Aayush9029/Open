@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeyboardShortcuts.onKeyDown(for: .toggleOpen) { [weak model] in
-            Task { @MainActor in model?.toggle() }
+            model?.toggle()
         }
 
         Task {

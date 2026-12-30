@@ -171,6 +171,47 @@ struct LauncherModelTests {
         expectNoDifference(names("sett").first, "System Settings")
     }
 
+    @Test func closingResetsTheQueryAndSelectionEvenAfterArrowNavigation() {
+        withDependencies {
+            $0.appIndexClient.scan = { _ in [] }
+        } operation: {
+            let model = model([app("Safari"), app("Xcode")])
+            let first = model.filteredApps.first
+            model.searchChanged()
+            model.moveSelection(by: 1)
+            #expect(model.selection != first)
+            model.panelDidClose()
+            #expect(model.selection == first)
+            model.searchText = "xco"
+            model.panelDidClose()
+            #expect(model.searchText.isEmpty)
+            #expect(model.selection == first)
+        }
+    }
+
+    @Test func menuRefreshDoesNotRedrawAnEmptyQuery() async {
+        let export = AppEntry(
+            id: "menu:x/File/Export", name: "Export", bundleID: "menu:x/File/Export", url: URL(filePath: "/X.app"),
+            version: nil, menuItem: .init(appName: "X", path: ["File"], shortcut: nil)
+        )
+        await withDependencies {
+            $0.menuItemClient.scan = { [export] }
+        } operation: {
+            let model = model([app("Xcode")])
+            model.searchChanged()
+            let updates = LockIsolated(0)
+            model.show()
+            let id = model.addObserver { updates.withValue { $0 += 1 } }
+            defer { model.removeObserver(id) }
+            for _ in 0..<100 where model.menuItems.isEmpty { await Task.yield() }
+            #expect(model.menuItems == [export])
+            #expect(updates.value == 0)
+            model.searchText = "export"
+            #expect(model.selection == export)
+            #expect(updates.value == 1)
+        }
+    }
+
     @Test func menuItemsMatchTheAppInUseAndRunThroughTheMenuClient() async {
         let performed = LockIsolated<[String]>([])
         let export = AppEntry(

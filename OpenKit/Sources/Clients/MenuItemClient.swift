@@ -52,15 +52,16 @@ public actor MenuScanner {
     private static let maximumItems = 1500
     private static let maximumDepth = 4
     private static let timeLimit = Duration.seconds(2)
-    private static let attributes = [
+    nonisolated(unsafe) private static let attributes = [
         kAXTitleAttribute, kAXEnabledAttribute, kAXChildrenAttribute,
         kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute,
-    ]
+    ] as CFArray
 
     private var elements: [AppEntry.ID: AXUIElement] = [:]
 
     public func scan(_ app: NSRunningApplication) -> [AppEntry] {
-        elements = [:]
+        guard !Task.isCancelled else { return [] }
+        elements.removeAll(keepingCapacity: true)
         guard let name = app.localizedName, let url = app.bundleURL ?? app.executableURL else { return [] }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 0.5)
@@ -73,8 +74,10 @@ public actor MenuScanner {
             deadline: .now.advanced(by: Self.timeLimit)
         )
         var entries: [AppEntry] = []
+        entries.reserveCapacity(256)
         // The first menu is the Apple menu, which is the same in every app.
-        for menu in read(menuBar as! AXUIElement).children.dropFirst() {
+        for menu in children(of: menuBar as! AXUIElement).dropFirst() {
+            guard !Task.isCancelled, entries.count < Self.maximumItems, ContinuousClock.now < context.deadline else { break }
             let node = read(menu)
             guard let title = node.title else { continue }
             collect(node, path: [title], context: context, into: &entries)
@@ -96,17 +99,16 @@ public actor MenuScanner {
 
     private struct Node {
         var title: String?
-        var isEnabled = true
         var children: [AXUIElement] = []
         var shortcut: String?
     }
 
     private func collect(_ parent: Node, path: [String], context: Context, into entries: inout [AppEntry]) {
         guard path.count <= Self.maximumDepth, let menu = parent.children.first else { return }
-        for element in read(menu).children {
-            guard entries.count < Self.maximumItems, ContinuousClock.now < context.deadline else { return }
+        for element in children(of: menu) {
+            guard !Task.isCancelled, entries.count < Self.maximumItems, ContinuousClock.now < context.deadline else { return }
             let node = read(element)
-            guard let title = node.title, !title.isEmpty, node.isEnabled else { continue }
+            guard let title = node.title else { continue }
             if !node.children.isEmpty {
                 if title != "Services" { collect(node, path: path + [title], context: context, into: &entries) }
                 continue
@@ -121,16 +123,25 @@ public actor MenuScanner {
         }
     }
 
+    private func children(of menu: AXUIElement) -> [AXUIElement] {
+        var children: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &children) == .success else { return [] }
+        return children as? [AXUIElement] ?? []
+    }
+
     private func read(_ element: AXUIElement) -> Node {
         var result: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, Self.attributes as CFArray, [], &result) == .success,
-              let values = result as? [AnyObject], values.count == 5 else { return Node() }
-        var node = Node()
-        node.title = values[0] as? String
-        node.isEnabled = values[1] as? Bool ?? true
-        node.children = values[2] as? [AXUIElement] ?? []
-        if let key = values[3] as? String, let scalar = key.unicodeScalars.first, scalar.value > 0x20, scalar.value != 0x7F {
-            node.shortcut = Self.modifiers(values[4] as? Int ?? 0) + key
+        guard AXUIElementCopyMultipleAttributeValues(element, Self.attributes, [], &result) == .success,
+              let result, CFArrayGetCount(result) == 5 else { return Node() }
+        func value(_ index: Int) -> AnyObject {
+            Unmanaged<AnyObject>.fromOpaque(CFArrayGetValueAtIndex(result, index)).takeUnretainedValue()
+        }
+        guard let title = value(0) as? String, !title.isEmpty else { return Node() }
+        if value(1) as? Bool == false { return Node() }
+        var node = Node(title: title)
+        node.children = value(2) as? [AXUIElement] ?? []
+        if node.children.isEmpty, let key = value(3) as? String, let scalar = key.unicodeScalars.first, scalar.value > 0x20, scalar.value != 0x7F {
+            node.shortcut = Self.modifiers(value(4) as? Int ?? 0) + key
         }
         return node
     }

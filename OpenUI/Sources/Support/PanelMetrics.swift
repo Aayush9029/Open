@@ -12,6 +12,9 @@ enum PanelMetrics {
     static let text = content + iconSize + padding
     static let highlightRadius: CGFloat = 10
 
+    static let searchFieldHeight: CGFloat = 29
+    static let searchHeaderHeight = searchFieldHeight + 2 * 18
+    static let actionBarWidth: CGFloat = 320
     static let rowSpacing: CGFloat = 2
     static let rowHeight: CGFloat = 38
     static let headerHeight: CGFloat = 32

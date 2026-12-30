@@ -1,87 +1,369 @@
 import AppKit
+import Observation
 import OpenKit
 import SwiftUI
 
-public struct PanelContentView: View {
+/// Keep the field editor and scrolling list outside the SwiftUI layout pass on each key press.
+@MainActor
+public final class LauncherPanelView: NSView {
     private let model: LauncherModel
     private let onOpenSettings: () -> Void
+    private let barState = ActionBarState()
+    private let results: ResultsTable.Coordinator
+    private let topDivider = CALayer()
+    private let bottomDivider = CALayer()
+    private var headerView: SearchHeaderView!
+    private var actionBarHost: NSHostingView<ActionBarOverlayView>!
+    private var nextEventHost: NSHostingView<NextEventRow>?
 
-    @State private var surface: ActionSurface = .collapsed
-    @State private var newAlias = ""
-    @State private var showCommandDigitHints = false
-    @State private var commandDigitHintTask: Task<Void, Never>?
-    @State private var selectedAliasIndex: Int?
-    @FocusState private var searchFocused: Bool
-    @FocusState private var aliasFocused: Bool
+    private var modelObserverID: Int?
+    private var lastObservedSearchText: String
+    private var showingNextEvent = false
+    private var commandDigitHintTask: Task<Void, Never>?
+    private var collapseShrinkTask: Task<Void, Never>?
+    private var commandHeld = false
+    nonisolated(unsafe) private var flagsMonitor: Any?
+    nonisolated(unsafe) private var keyObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+
+    public override var isFlipped: Bool { true }
+    public override var wantsUpdateLayer: Bool { true }
+    public override func updateLayer() {}
 
     public init(model: LauncherModel, onOpenSettings: @escaping () -> Void) {
         self.model = model
         self.onOpenSettings = onOpenSettings
+        self.results = ResultsTable.Coordinator(model: model)
+        self.lastObservedSearchText = model.searchText
+        super.init(frame: NSRect(origin: .zero, size: PanelMetrics.size))
+
+        wantsLayer = true
+        topDivider.opacity = 0.5
+        bottomDivider.opacity = 0.5
+        layer?.addSublayer(topDivider)
+        layer?.addSublayer(bottomDivider)
+
+        headerView = SearchHeaderView(
+            model: model,
+            onSubmit: { [weak self] in self?.model.submitSelected() },
+            onMove: { [weak self] dir in self?.handleArrow(dir) ?? false },
+            onDelete: { [weak self] in self?.handleAliasDelete() ?? false },
+            onEscape: { [weak self] in self?.handleEscape() ?? false }
+        )
+        addSubview(headerView)
+        addSubview(results.scrollView)
+
+        let overlay = ActionBarOverlayView(
+            model: model,
+            state: barState,
+            onSetSurface: { [weak self] in self?.setSurface($0) }
+        )
+        actionBarHost = NSHostingView(rootView: overlay)
+        actionBarHost.sizingOptions = []
+        addSubview(actionBarHost)
+
+        updateDividerColors()
+        syncFromModel()
+        trackNextEvent()
+        layoutPanel()
+
+        modelObserverID = model.addObserver { [weak self] in self?.syncFromModel() }
     }
 
-    public var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            VStack(spacing: 0) {
-                SearchHeaderView(
-                    model: model,
-                    isFocused: $searchFocused,
-                    onSubmit: { model.submitSelected() },
-                    onMove: { handleArrow($0) == .handled },
-                    onDelete: { handleAliasDelete() == .handled }
-                )
-                Divider().opacity(0.5)
-                NextEventRow(model: model)
-                ResultsTable(model: model, showsShortcutHints: showCommandDigitHints)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider().opacity(0.5)
-                Color.clear.frame(height: PanelMetrics.footerHeight)
-            }
-            actionBar
-            hiddenShortcuts
-        }
-        .frame(width: PanelMetrics.size.width, height: PanelMetrics.size.height)
-        .onAppear { searchFocused = true }
-        .background {
-            if surface != .collapsed {
-                SearchTextObserver(model: model) { setSurface(.collapsed) }
-            }
-        }
-        .onModifierKeysChanged(mask: .command) { _, new in
-            setCommandDigitHintsArmed(new.contains(.command))
-        }
-        .onKeyPress(.upArrow) { handleArrow(-1) }
-        .onKeyPress(.downArrow) { handleArrow(1) }
-        .onKeyPress(.delete) { handleAliasDelete() }
-        .onKeyPress(.deleteForward) { handleAliasDelete() }
+    isolated deinit {
+        commandDigitHintTask?.cancel()
+        collapseShrinkTask?.cancel()
+        if let modelObserverID { model.removeObserver(modelObserverID) }
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
     }
 
-    private func handleArrow(_ direction: Int) -> KeyPress.Result {
-        switch surface {
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        guard newSize != frame.size else { return }
+        super.setFrameSize(newSize)
+        layoutPanel()
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateDividerColors()
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let keyObserver {
+            NotificationCenter.default.removeObserver(keyObserver)
+            self.keyObserver = nil
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
+            self.flagsMonitor = nil
+        }
+        guard let window else { return }
+        if barState.surface == .collapsed {
+            window.makeFirstResponder(headerView.searchField)
+        }
+        keyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: window,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.barState.surface == .collapsed else { return }
+                if self.window?.firstResponder !== self.headerView.searchField.currentEditor() {
+                    self.window?.makeFirstResponder(self.headerView.searchField)
+                }
+            }
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: window, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.commandHeld = false
+                self.setCommandDigitHintsArmed(false)
+                self.collapseShrinkTask?.cancel()
+                self.collapseShrinkTask = nil
+                if self.barState.surface != .collapsed {
+                    self.barState.aliasFieldFocused = false
+                    self.barState.surface = .collapsed
+                    self.barState.selectedAliasIndex = nil
+                }
+                self.updateActionBarFrame()
+            }
+        }
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated {
+                self?.handleFlagsChanged(event)
+            }
+            return event
+        }
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+
+        if (window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return super.performKeyEquivalent(with: event) }
+        if event.keyCode == 53, flags.isEmpty {
+            return handleEscape()
+        }
+
+        guard flags.contains(.command) else {
+            return super.performKeyEquivalent(with: event)
+        }
+
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags == .command {
+            switch chars {
+            case ",":
+                onOpenSettings()
+                return true
+            case "k":
+                setSurface(barState.surface == .collapsed ? .actions : .collapsed)
+                return true
+            case "a" where barState.surface == .actions:
+                if model.selection?.bundleID != nil { setSurface(.aliases) }
+                return true
+            case "r":
+                if let selection = model.selection { model.revealInFinder(selection) }
+                return true
+            case "s":
+                model.toggleProcessSort()
+                return true
+            case "j":
+                model.openNextEvent()
+                return true
+            case "q":
+                NSApp.terminate(nil)
+                return true
+            case "0", "1", "2", "3", "4", "5", "6", "7", "8", "9":
+                if let digit = Int(chars) {
+                    launchDigit(digit)
+                    return true
+                }
+            default:
+                break
+            }
+        } else if flags == [.command, .shift], chars == "h" {
+            if let selection = model.selection {
+                setSurface(.collapsed)
+                model.hideFromSearch(selection)
+            }
+            return true
+        }
+
+        return super.performKeyEquivalent(with: event)
+    }
+
+    public override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 126:
+            if handleArrow(-1) { return }
+        case 125:
+            if handleArrow(1) { return }
+        case 51, 117:
+            if handleAliasDelete() { return }
+        case 53:
+            if handleEscape() { return }
+        default:
+            break
+        }
+        super.keyDown(with: event)
+    }
+
+    public override func cancelOperation(_ sender: Any?) {
+        _ = handleEscape()
+    }
+
+    // MARK: Layout & sync
+
+    private func updateDividerColors() {
+        var cgColor = NSColor.separatorColor.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            cgColor = NSColor.separatorColor.cgColor
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        topDivider.backgroundColor = cgColor
+        bottomDivider.backgroundColor = cgColor
+        CATransaction.commit()
+    }
+
+    private func layoutPanel() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 0, h > 0 else { return }
+
+        let headerH = PanelMetrics.searchHeaderHeight
+        let headerFrame = NSRect(x: 0, y: 0, width: w, height: headerH)
+        if headerView.frame != headerFrame { headerView.frame = headerFrame }
+
+        let bottomDividerY = h - PanelMetrics.footerHeight - 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let topDivFrame = NSRect(x: 0, y: headerH, width: w, height: 1)
+        if topDivider.frame != topDivFrame { topDivider.frame = topDivFrame }
+        let botDivFrame = NSRect(x: 0, y: bottomDividerY, width: w, height: 1)
+        if bottomDivider.frame != botDivFrame { bottomDivider.frame = botDivFrame }
+        CATransaction.commit()
+
+        var resultsTop = headerH + 1
+        if showingNextEvent, let nextEventHost {
+            let eventFrame = NSRect(x: 0, y: resultsTop, width: w, height: PanelMetrics.eventHeight)
+            if nextEventHost.frame != eventFrame { nextEventHost.frame = eventFrame }
+            resultsTop += PanelMetrics.eventHeight
+        }
+
+        let resultsFrame = NSRect(x: 0, y: resultsTop, width: w, height: max(0, bottomDividerY - resultsTop))
+        if results.scrollView.frame != resultsFrame { results.scrollView.frame = resultsFrame }
+
+        updateActionBarFrame()
+    }
+
+    private func updateActionBarFrame(expanding: Bool = false) {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 0, h > 0 else { return }
+        let expanded = expanding || barState.surface != .collapsed || collapseShrinkTask != nil
+        let barW = expanded ? w : PanelMetrics.actionBarWidth
+        let barH = expanded ? h : PanelMetrics.footerHeight
+        let frame = NSRect(x: w - barW, y: h - barH, width: barW, height: barH)
+        if actionBarHost.frame != frame { actionBarHost.frame = frame }
+    }
+
+    private func syncFromModel() {
+        let inScope = model.scope != .root
+        headerView.updateScope(isInScope: inScope)
+
+        let text = model.searchText
+        if text != lastObservedSearchText {
+            lastObservedSearchText = text
+            if barState.surface != .collapsed {
+                setSurface(.collapsed)
+            }
+        }
+
+        updateNextEventVisibility()
+    }
+
+    private func trackNextEvent() {
+        withObservationTracking {
+            _ = model.nextEvent
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.updateNextEventVisibility()
+                self.trackNextEvent()
+            }
+        }
+    }
+
+    private func updateNextEventVisibility() {
+        let shouldShow = model.nextEvent != nil && model.scope == .root
+        guard shouldShow != showingNextEvent else { return }
+        showingNextEvent = shouldShow
+        if shouldShow {
+            if nextEventHost == nil {
+                let host = NSHostingView(rootView: NextEventRow(model: model))
+                addSubview(host, positioned: .below, relativeTo: actionBarHost)
+                nextEventHost = host
+            }
+            nextEventHost?.isHidden = false
+        } else {
+            nextEventHost?.isHidden = true
+        }
+        layoutPanel()
+    }
+
+    // MARK: Actions & keyboard handling
+
+    private func handleEscape() -> Bool {
+        switch barState.surface {
+        case .aliases:
+            setSurface(.actions)
+        case .actions:
+            setSurface(.collapsed)
+        case .collapsed:
+            if !model.leaveScope() { model.hide() }
+        }
+        return true
+    }
+
+    private func handleArrow(_ direction: Int) -> Bool {
+        switch barState.surface {
         case .collapsed:
             model.moveSelection(rows: direction)
-            return .handled
+            return true
         case .aliases:
             moveAliasSelection(direction)
-            return .handled
+            return true
         case .actions:
-            return .ignored
+            return false
         }
     }
 
-    private func handleAliasDelete() -> KeyPress.Result {
-        if surface == .collapsed, model.searchText.isEmpty, model.leaveScope() { return .handled }
-        guard surface == .aliases, let idx = selectedAliasIndex, let app = model.selection else { return .ignored }
+    private func handleAliasDelete() -> Bool {
+        if barState.surface == .collapsed, model.searchText.isEmpty, model.leaveScope() { return true }
+        guard barState.surface == .aliases, let idx = barState.selectedAliasIndex, let app = model.selection else { return false }
         let before = model.aliases(for: app)
-        guard before.indices.contains(idx) else { return .ignored }
+        guard before.indices.contains(idx) else { return false }
         model.removeAlias(before[idx], from: app)
         let after = model.aliases(for: app)
         if after.isEmpty {
-            selectedAliasIndex = nil
-            aliasFocused = true
+            barState.selectedAliasIndex = nil
+            barState.aliasFieldFocused = true
         } else {
-            selectedAliasIndex = min(idx, after.count - 1)
+            barState.selectedAliasIndex = min(idx, after.count - 1)
         }
-        return .handled
+        return true
     }
 
     private func moveAliasSelection(_ direction: Int) {
@@ -89,43 +371,128 @@ public struct PanelContentView: View {
         let aliases = model.aliases(for: app)
         guard !aliases.isEmpty else { return }
         if direction < 0 {
-            if aliasFocused {
-                aliasFocused = false
-                selectedAliasIndex = aliases.count - 1
-            } else if let idx = selectedAliasIndex, idx > 0 {
-                selectedAliasIndex = idx - 1
+            if barState.aliasFieldFocused {
+                barState.aliasFieldFocused = false
+                barState.selectedAliasIndex = aliases.count - 1
+            } else if let idx = barState.selectedAliasIndex, idx > 0 {
+                barState.selectedAliasIndex = idx - 1
             }
-        } else if let idx = selectedAliasIndex {
+        } else if let idx = barState.selectedAliasIndex {
             if idx + 1 < aliases.count {
-                selectedAliasIndex = idx + 1
+                barState.selectedAliasIndex = idx + 1
             } else {
-                selectedAliasIndex = nil
-                aliasFocused = true
+                barState.selectedAliasIndex = nil
+                barState.aliasFieldFocused = true
             }
         }
     }
 
-    // MARK: Bottom glass action bar
+    private func setSurface(_ new: ActionSurface) {
+        guard barState.surface != new else { return }
+        collapseShrinkTask?.cancel()
+        collapseShrinkTask = nil
 
-    private var actionBar: some View {
+        barState.selectedAliasIndex = nil
+        barState.aliasFieldFocused = false
+        if new != .collapsed {
+            updateActionBarFrame(expanding: true)
+            withAnimation(.bouncy(duration: 0.35)) { barState.surface = new }
+            if new == .aliases {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard let self, self.barState.surface == .aliases else { return }
+                    self.barState.aliasFieldFocused = true
+                }
+            }
+        } else {
+            withAnimation(.bouncy(duration: 0.35)) { barState.surface = .collapsed }
+            window?.makeFirstResponder(headerView.searchField)
+            collapseShrinkTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                guard let self, !Task.isCancelled, self.barState.surface == .collapsed else { return }
+                self.collapseShrinkTask = nil
+                self.updateActionBarFrame()
+            }
+        }
+    }
+
+    private func handleFlagsChanged(_ event: NSEvent) {
+        guard window?.isKeyWindow == true else { return }
+        let isCommand = event.modifierFlags.contains(.command)
+        guard isCommand != commandHeld else { return }
+        commandHeld = isCommand
+        setCommandDigitHintsArmed(isCommand)
+    }
+
+    private func setCommandDigitHintsArmed(_ isArmed: Bool) {
+        commandDigitHintTask?.cancel()
+        commandDigitHintTask = nil
+        guard isArmed else {
+            results.showsShortcutHints = false
+            return
+        }
+        commandDigitHintTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self else { return }
+                self.results.showsShortcutHints = true
+                self.commandDigitHintTask = nil
+            } catch {}
+        }
+    }
+
+    private func launchDigit(_ digit: Int) {
+        let apps = model.filteredApps
+        let index = digit == 0 ? 9 : digit - 1
+        guard apps.indices.contains(index) else { return }
+        model.submit(apps[index])
+    }
+}
+
+@MainActor
+@Observable
+private final class ActionBarState {
+    var surface: ActionSurface = .collapsed
+    var selectedAliasIndex: Int?
+    var aliasFieldFocused = false
+}
+
+private struct ActionBarOverlayView: View {
+    let model: LauncherModel
+    let state: ActionBarState
+    let onSetSurface: (ActionSurface) -> Void
+
+    @State private var newAlias = ""
+    @FocusState private var aliasFocused: Bool
+
+    var body: some View {
         GlassEffectContainer(spacing: 4) {
             HStack(alignment: .bottom, spacing: PanelMetrics.edge) {
-                OpenSelectedButton(model: model)
+                Button { model.submitSelected() } label: {
+                    HStack(spacing: 6) {
+                        Text((model.primaryAction ?? .open).title)
+                            .frame(minWidth: 34)
+                        KeyCap(symbol: "return")
+                    }
+                }
+                .buttonStyle(.actionBar)
+                .disabled(model.primaryAction == nil)
 
                 actionsGlass
             }
             .font(.callout)
         }
         .padding(PanelMetrics.edge)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .onChange(of: state.aliasFieldFocused) { _, new in aliasFocused = new }
+        .onChange(of: aliasFocused) { _, new in state.aliasFieldFocused = new }
     }
 
-    /// One persistent glass surface: the Actions capsule grows into the actions panel and the
-    /// alias editor, so the glass shape itself scales and expands instead of swapping views.
     private var actionsGlass: some View {
         VStack(alignment: .leading, spacing: 0) {
-            switch surface {
+            switch state.surface {
             case .collapsed:
-                Button { setSurface(.actions) } label: {
+                Button { onSetSurface(.actions) } label: {
                     HStack(spacing: 6) {
                         Text("Actions")
                         KeyChord("⌘", "K")
@@ -158,14 +525,14 @@ public struct PanelContentView: View {
                     .padding(.bottom, 4)
 
                 ActionRow(app.primaryAction.menuTitle, systemImage: "arrow.up.forward.app", action: {
-                    setSurface(.collapsed)
+                    onSetSurface(.collapsed)
                     model.submit(app)
                 }) {
                     KeyCap(symbol: "return")
                 }
                 if model.scope == .processes {
                     ActionRow(model.processSort == .cpu ? "Sort by Memory" : "Sort by CPU", systemImage: "arrow.up.arrow.down", action: {
-                        setSurface(.collapsed)
+                        onSetSurface(.collapsed)
                         model.toggleProcessSort()
                     }) {
                         KeyChord("⌘", "S")
@@ -173,7 +540,7 @@ public struct PanelContentView: View {
                 }
                 if app.isApp {
                     ActionRow("Reveal in Finder", systemImage: "folder", action: {
-                        setSurface(.collapsed)
+                        onSetSurface(.collapsed)
                         model.revealInFinder(app)
                     }) {
                         KeyChord("⌘", "R")
@@ -181,7 +548,7 @@ public struct PanelContentView: View {
                 }
                 if app.bundleID != nil {
                     ActionRow("Aliases", systemImage: "character.cursor.ibeam", action: {
-                        setSurface(.aliases)
+                        onSetSurface(.aliases)
                     }) {
                         HStack(spacing: 6) {
                             let count = model.aliases(for: app).count
@@ -200,7 +567,7 @@ public struct PanelContentView: View {
                         .padding(.vertical, 6)
 
                     ActionRow("Hide from Search", systemImage: "eye.slash", tint: .orange, action: {
-                        setSurface(.collapsed)
+                        onSetSurface(.collapsed)
                         model.hideFromSearch(app)
                     }) {
                         KeyChord("⇧", "⌘", "H")
@@ -220,7 +587,7 @@ public struct PanelContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let app = model.selection {
                 HStack(spacing: 6) {
-                    Button { setSurface(.actions) } label: {
+                    Button { onSetSurface(.actions) } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.secondary)
@@ -258,13 +625,13 @@ public struct PanelContentView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(
-                                selectedAliasIndex == index ? Color.white.opacity(0.12) : .clear,
+                                state.selectedAliasIndex == index ? Color.white.opacity(0.12) : .clear,
                                 in: .rect(cornerRadius: 8)
                             )
                             .contentShape(.rect(cornerRadius: 8))
                             .onTapGesture {
                                 aliasFocused = false
-                                selectedAliasIndex = index
+                                state.selectedAliasIndex = index
                             }
                         }
                     }
@@ -284,7 +651,7 @@ public struct PanelContentView: View {
                                 Color.black.opacity(aliasFocused ? 0.32 : 0.16),
                                 in: .rect(cornerRadius: 8)
                             )
-                            .onTapGesture { selectedAliasIndex = nil }
+                            .onTapGesture { state.selectedAliasIndex = nil }
                         Button("Add") { addAlias(to: app) }
                             .buttonStyle(.plain)
                             .disabled(!canAddAlias(to: app))
@@ -305,23 +672,6 @@ public struct PanelContentView: View {
             }
         }
         .frame(width: 300, alignment: .leading)
-    }
-
-    private func setSurface(_ new: ActionSurface) {
-        guard surface != new else { return }
-        withAnimation(.bouncy(duration: 0.35)) { surface = new }
-        selectedAliasIndex = nil
-        switch new {
-        case .aliases:
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(200))
-                aliasFocused = true
-            }
-        case .collapsed:
-            searchFocused = true
-        case .actions:
-            break
-        }
     }
 
     private func normalizedAlias(_ raw: String) -> String {
@@ -349,111 +699,9 @@ public struct PanelContentView: View {
         let aliases = model.aliases(for: app)
         model.removeAlias(alias, from: app)
         let remaining = model.aliases(for: app)
-        guard let removedIndex = aliases.firstIndex(of: alias), selectedAliasIndex == removedIndex else { return }
-        selectedAliasIndex = remaining.isEmpty ? nil : min(removedIndex, remaining.count - 1)
-        if selectedAliasIndex == nil { aliasFocused = true }
-    }
-
-    // MARK: ⌘-digit quick launch
-
-    private func setCommandDigitHintsArmed(_ isArmed: Bool) {
-        commandDigitHintTask?.cancel()
-        commandDigitHintTask = nil
-
-        guard isArmed else {
-            withAnimation(.easeOut(duration: 0.08)) {
-                showCommandDigitHints = false
-            }
-            return
-        }
-
-        commandDigitHintTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.12)) {
-                    showCommandDigitHints = true
-                }
-                commandDigitHintTask = nil
-            } catch {}
-        }
-    }
-
-    private func launchDigit(_ digit: Int) {
-        let apps = model.filteredApps
-        let index = digit == 0 ? 9 : digit - 1
-        guard apps.indices.contains(index) else { return }
-        model.submit(apps[index])
-    }
-
-    // MARK: Hidden keyboard shortcuts
-
-    private var hiddenShortcuts: some View {
-        Group {
-            Button("Hide") {
-                switch surface {
-                case .aliases: setSurface(.actions)
-                case .actions: setSurface(.collapsed)
-                case .collapsed: if !model.leaveScope() { model.hide() }
-                }
-            }
-            .keyboardShortcut(.escape, modifiers: [])
-            Button("Settings") { onOpenSettings() }
-                .keyboardShortcut(",", modifiers: .command)
-            Button("Actions") { setSurface(surface == .collapsed ? .actions : .collapsed) }
-                .keyboardShortcut("k", modifiers: .command)
-            if surface != .collapsed {
-                Button("Aliases") { if model.selection?.bundleID != nil { setSurface(.aliases) } }
-                    .keyboardShortcut("a", modifiers: .command)
-            }
-            Button("Reveal") { if let selection = model.selection { model.revealInFinder(selection) } }
-                .keyboardShortcut("r", modifiers: .command)
-            Button("Sort Processes") { model.toggleProcessSort() }
-                .keyboardShortcut("s", modifiers: .command)
-            Button("Open Next Event") { model.openNextEvent() }
-                .keyboardShortcut("j", modifiers: .command)
-            Button("Hide from Search") {
-                guard let selection = model.selection else { return }
-                setSurface(.collapsed)
-                model.hideFromSearch(selection)
-            }
-            .keyboardShortcut("h", modifiers: [.command, .shift])
-            ForEach(0..<10, id: \.self) { digit in
-                Button("Launch \(digit)") { launchDigit(digit) }
-                    .keyboardShortcut(KeyEquivalent(Character("\(digit)")), modifiers: .command)
-            }
-            Button("Quit") { NSApp.terminate(nil) }
-                .keyboardShortcut("q", modifiers: .command)
-        }
-        .opacity(0)
-        .frame(width: 0, height: 0)
-        .accessibilityHidden(true)
-    }
-}
-
-/// Installed only while an action surface is open, so ordinary typing doesn't touch the panel.
-private struct SearchTextObserver: View {
-    let model: LauncherModel
-    let onChange: () -> Void
-
-    var body: some View {
-        Color.clear.onChange(of: model.searchText) { onChange() }
-    }
-}
-
-private struct OpenSelectedButton: View {
-    let model: LauncherModel
-
-    var body: some View {
-        Button { model.submitSelected() } label: {
-            HStack(spacing: 6) {
-                Text((model.primaryAction ?? .open).title)
-                    .frame(minWidth: 34)
-                KeyCap(symbol: "return")
-            }
-        }
-        .buttonStyle(.actionBar)
-        .disabled(model.primaryAction == nil)
+        guard let removedIndex = aliases.firstIndex(of: alias), state.selectedAliasIndex == removedIndex else { return }
+        state.selectedAliasIndex = remaining.isEmpty ? nil : min(removedIndex, remaining.count - 1)
+        if state.selectedAliasIndex == nil { aliasFocused = true }
     }
 }
 
@@ -501,10 +749,10 @@ private struct NextEventRow: View {
 
 #if DEBUG
 #Preview("Panel") {
-    PanelContentView(model: .preview(), onOpenSettings: {})
+    LauncherPanelView(model: .preview(), onOpenSettings: {})
 }
 
 #Preview("Panel — searching") {
-    PanelContentView(model: .preview(searchText: "saf"), onOpenSettings: {})
+    LauncherPanelView(model: .preview(searchText: "saf"), onOpenSettings: {})
 }
 #endif

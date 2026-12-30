@@ -1,22 +1,65 @@
 import AppKit
 import CoreText
 import OpenKit
-import SwiftUI
 
-/// A native search field that writes to the model itself. A SwiftUI `TextField` re-lays out the
-/// whole panel on every letter; with this one, typing never enters the SwiftUI graph.
-struct SearchField: NSViewRepresentable {
-    let model: LauncherModel
-    let onSubmit: () -> Void
-    let onMove: (Int) -> Bool
-    let onDelete: () -> Bool
+final class SearchFieldDelegate: NSObject, NSTextFieldDelegate {
+    private let model: LauncherModel
+    private let onSubmit: () -> Void
+    private let onMove: (Int) -> Bool
+    private let onDelete: () -> Bool
+    private let onEscape: () -> Bool
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    init(
+        model: LauncherModel,
+        onSubmit: @escaping () -> Void,
+        onMove: @escaping (Int) -> Bool,
+        onDelete: @escaping () -> Bool,
+        onEscape: @escaping () -> Bool
+    ) {
+        self.model = model
+        self.onSubmit = onSubmit
+        self.onMove = onMove
+        self.onDelete = onDelete
+        self.onEscape = onEscape
+    }
 
-    func makeNSView(context: Context) -> ModelTextField {
+    func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? ModelTextField else { return }
+        let text = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+        field.updatePlaceholderVisibility(isEmpty: text.isEmpty)
+        model.searchText = text
+    }
+
+    @MainActor private func moveSideways(_ offset: Int) -> Bool {
+        model.moveSelection(by: offset)
+        return true
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.moveUp): onMove(-1)
+        case #selector(NSResponder.moveDown): onMove(1)
+        case #selector(NSResponder.moveLeft) where model.scope.columns > 1:
+            moveSideways(-1)
+        case #selector(NSResponder.moveRight) where model.scope.columns > 1:
+            moveSideways(1)
+        case #selector(NSResponder.deleteBackward), #selector(NSResponder.deleteForward): onDelete()
+        case #selector(NSResponder.cancelOperation(_:)): onEscape()
+        case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): model.forceQuitSelected()
+        case #selector(NSResponder.insertNewline):
+            {
+                onSubmit()
+                return true
+            }()
+        default: false
+        }
+    }
+}
+
+final class ModelTextField: NSTextField {
+    static func makeConfigured(model: LauncherModel) -> ModelTextField {
         let field = ModelTextField()
         field.attach(model: model)
-        field.delegate = context.coordinator
         field.font = .systemFont(ofSize: 24)
         field.promptText = model.scope.prompt
         field.isBordered = false
@@ -26,59 +69,9 @@ struct SearchField: NSViewRepresentable {
         field.lineBreakMode = .byClipping
         field.cell?.isScrollable = true
         field.allowsEditingTextAttributes = false
-        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
 
-    func updateNSView(_ field: ModelTextField, context: Context) {
-        context.coordinator.parent = self
-    }
-
-    /// Fixed, so SwiftUI doesn't measure the field through Auto Layout after each edit.
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ModelTextField, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 200, height: 29)
-    }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: SearchField
-
-        init(_ parent: SearchField) { self.parent = parent }
-
-        func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? ModelTextField else { return }
-            let text = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
-            field.updatePlaceholderVisibility(isEmpty: text.isEmpty)
-            parent.model.searchText = text
-        }
-
-        @MainActor private func moveSideways(_ offset: Int) -> Bool {
-            parent.model.moveSelection(by: offset)
-            return true
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            switch selector {
-            case #selector(NSResponder.moveUp): parent.onMove(-1)
-            case #selector(NSResponder.moveDown): parent.onMove(1)
-            case #selector(NSResponder.moveLeft) where parent.model.scope.columns > 1:
-                moveSideways(-1)
-            case #selector(NSResponder.moveRight) where parent.model.scope.columns > 1:
-                moveSideways(1)
-            case #selector(NSResponder.deleteBackward), #selector(NSResponder.deleteForward): parent.onDelete()
-            // Option-Return
-            case #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)): parent.model.forceQuitSelected()
-            case #selector(NSResponder.insertNewline):
-                {
-                    parent.onSubmit()
-                    return true
-                }()
-            default: false
-            }
-        }
-    }
-}
-
-final class ModelTextField: NSTextField {
     override class var cellClass: AnyClass? {
         get { SearchFieldCell.self }
         set {}
